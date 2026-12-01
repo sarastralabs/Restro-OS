@@ -1,0 +1,13 @@
+packages:
+  - "apps/api"
+  - "apps/web"
+  - "apps/desktop"
+  - "packages/*"
+  # apps/mobile is an Expo app installed with npm on its own (Metro works best with a flat node_modules).
+
+allowBuilds:
+  esbuild: true
+  sharp: true
+  unrs-resolver: true
+  electron: true
+  electron-winstaller: false

@@ -1,0 +1,205 @@
+// Guest QR ordering: no account. The table's QR token is the only key, and it maps to exactly
+// one table, so a guest can only see the menu and the running order of the table they sit at.
+import { Router, type Request } from "express";
+import rateLimit from "express-rate-limit";
+import { z } from "zod";
+import { withContext, withoutContext } from "../db.ts";
+import { HttpError, badRequest, notFound, conflict } from "../lib/http.ts";
+import { billOrder, insertLines, nextCounter, priceLines, recalcOrder, round2, sendToKitchen } from "../lib/orders.ts";
+import { capturePayment, createProviderOrder, hmacHex, loadCreds, safeEqualHex } from "../lib/payments.ts";
+import { publish } from "../realtime.ts";
+import { loadBranding, loadEntitlements } from "../lib/entitlements.ts";
+import { loadMenu } from "./menu.ts";
+import { lineSchema } from "./orders.ts";
+
+export const publicRouter = Router();
+publicRouter.use(rateLimit({ windowMs: 60 * 1000, limit: 60, standardHeaders: "draft-8", legacyHeaders: false }));
+const writeLimiter = rateLimit({ windowMs: 60 * 1000, limit: 10, standardHeaders: "draft-8", legacyHeaders: false });
+
+async function resolveTable(req: Request) {
+  const token = z.string().regex(/^[a-f0-9]{24}$/).safeParse(req.params.token);
+  if (!token.success) throw notFound("This QR code is not valid");
+  const row = await withoutContext(async (tx) => (await tx.query("select * from public_table_by_token($1)", [token.data])).rows[0]);
+  if (!row) throw notFound("This QR code is not active. Please ask the staff.");
+  const ent = await withoutContext((tx) => loadEntitlements(tx, row.tenant_id));
+  // QR ordering off in the plan: the code behaves as if it did not exist.
+  if (!ent?.features.qr_ordering) throw notFound("QR ordering is not available here. Please ask the staff.");
+  return { tableId: row.table_id as string, outletId: row.outlet_id as string, ent, db: { tenantId: row.tenant_id as string, isSuperAdmin: false } };
+}
+
+const SLUG = z.string().trim().toLowerCase().regex(/^[a-z0-9][a-z0-9-]{1,40}$/);
+
+/** Restaurant branding for its own screens (null when its plan has no custom branding). */
+publicRouter.get("/branding/:slug", async (req, res) => {
+  const slug = SLUG.safeParse(req.params.slug);
+  if (!slug.success) throw notFound("Restaurant not found");
+  res.json({ branding: await withoutContext((tx) => loadBranding(tx, slug.data)) });
+});
+
+publicRouter.get("/branding/:slug/logo", async (req, res) => {
+  const slug = SLUG.safeParse(req.params.slug);
+  if (!slug.success) throw notFound("Logo not found");
+  const row = await withoutContext(async (tx) => (await tx.query("select logo, logo_mime from public_branding_by_slug($1)", [slug.data])).rows[0]);
+  if (!row?.logo) throw notFound("Logo not found");
+  res.setHeader("content-type", row.logo_mime);
+  res.setHeader("cache-control", "public, max-age=86400, immutable");
+  res.setHeader("x-content-type-options", "nosniff");
+  res.setHeader("cross-origin-resource-policy", "cross-origin");
+  res.send(row.logo);
+});
+
+/** Only what a guest should see: no staff names, ids of other tables or internal notes. */
+const GUEST_ORDER_SQL = `
+  select o.id, o.order_no, o.status, o.subtotal, o.discount, o.service_charge, o.tax_total, o.round_off, o.total, o.paid_total,
+         coalesce(json_agg(json_build_object('id', oi.id, 'name', oi.name, 'variant', oi.variant_name, 'addons', oi.addons,
+           'qty', oi.qty, 'unit_price', oi.unit_price, 'status', oi.status, 'notes', oi.notes) order by oi.created_at)
+           filter (where oi.id is not null and oi.status <> 'void'), '[]') as items
+    from orders o left join order_items oi on oi.order_id = o.id
+   where o.table_id = $1 and o.status in ('open', 'billed')
+   group by o.id`;
+
+/** Restaurant login page: shows the restaurant's name and outlets (for staff PIN). Unknown or suspended → 404. */
+publicRouter.get("/restaurants/:slug", async (req, res) => {
+  const slug = z.string().trim().toLowerCase().regex(/^[a-z0-9][a-z0-9-]{1,40}$/).safeParse(req.params.slug);
+  if (!slug.success) throw notFound("Restaurant not found");
+  const row = await withoutContext(async (tx) => (await tx.query("select * from public_restaurant_by_slug($1)", [slug.data])).rows[0]);
+  if (!row) throw notFound("Restaurant not found");
+  res.json({ restaurant: row });
+});
+
+publicRouter.get("/t/:token", async (req, res) => {
+  const t = await resolveTable(req);
+  const data = await withContext(t.db, async (tx) => {
+    const info = (await tx.query(
+      `select tn.name as restaurant, tn.slug, o.name as outlet, o.address, o.service_charge_pct, o.qr_order_mode, dt.name as table_name
+         from dining_tables dt join outlets o on o.id = dt.outlet_id join tenants tn on tn.id = dt.tenant_id where dt.id = $1`,
+      [t.tableId],
+    )).rows[0];
+    const menu = await loadMenu(tx, t.outletId, { activeOnly: true });
+    const order = (await tx.query(GUEST_ORDER_SQL, [t.tableId])).rows[0] ?? null;
+    const requests = (await tx.query("select type from service_requests where table_id = $1 and status = 'open'", [t.tableId])).rows.map((r) => r.type);
+    const onlinePay = t.ent.features.online_payments && !!(await tx.query("select 1 from tenant_payment_settings where is_enabled")).rows[0];
+    const branding = await loadBranding(tx, info.slug);
+    return { info, menu: menu.filter((c) => c.items.length), order, openRequests: requests, onlinePay, branding, guestOrdering: t.ent.features.guest_ordering };
+  });
+  res.json(data);
+});
+
+publicRouter.post("/t/:token/orders", writeLimiter, async (req, res) => {
+  const t = await resolveTable(req);
+  // Waiter-only restaurants: guests can see the menu but every order goes through staff.
+  if (!t.ent.features.guest_ordering) throw new HttpError(403, "Ordering from your phone is off here. Please tell your waiter what you would like.", "guest_ordering_off");
+  const input = z.object({
+    items: z.array(lineSchema).min(1).max(30),
+    guestName: z.string().trim().max(60).optional(),
+  }).parse(req.body);
+  const result = await withContext(t.db, async (tx) => {
+    const outlet = (await tx.query("select qr_order_mode from outlets where id = $1", [t.outletId])).rows[0];
+    const lines = await priceLines(tx, t.outletId, input.items);
+    let order = (await tx.query("select * from orders where table_id = $1 and status in ('open', 'billed') for update", [t.tableId])).rows[0];
+    if (order?.status === "billed") throw conflict("Your bill has been printed. Please ask the staff to add more items.");
+    if (!order) {
+      const { value, day } = await nextCounter(tx, t.outletId, "order");
+      order = (await tx.query(
+        `insert into orders (tenant_id, outlet_id, order_no, business_day, type, source, table_id, customer_name)
+         values ($1,$2,$3,$4,'dine_in','qr',$5,$6) returning *`,
+        [t.db.tenantId, t.outletId, value, day, t.tableId, input.guestName ?? null],
+      )).rows[0];
+    }
+    const status = outlet.qr_order_mode === "auto" ? "new" : "pending";
+    await insertLines(tx, t.db.tenantId, order.id, lines, { status, addedBy: null, source: "qr" });
+    if (status === "new") await sendToKitchen(tx, order, null);
+    await recalcOrder(tx, order.id);
+    await tx.query(
+      `insert into audit_logs (tenant_id, outlet_id, action, entity, entity_id, meta, ip)
+       values ($1, $2, 'order.qr_items', 'order', $3, $4, $5)`,
+      [t.db.tenantId, t.outletId, order.id, JSON.stringify({ count: lines.length, status }), req.ip ?? null],
+    );
+    return { orderId: order.id as string, status };
+  });
+  publish({ kind: result.status === "new" ? "kot" : "order", outletId: t.outletId, orderId: result.orderId, tableId: t.tableId });
+  res.status(201).json({ ok: true, needsApproval: result.status === "pending" });
+});
+
+/**
+ * Starts an online payment for this table's bill. An open order is billed first (that freezes it).
+ * Returns what Razorpay Checkout needs; the amount is decided here, never by the browser.
+ */
+publicRouter.post("/t/:token/pay", writeLimiter, async (req, res) => {
+  const t = await resolveTable(req);
+  const { tip } = z.object({ tip: z.number().min(0).max(100_000).default(0) }).parse(req.body);
+  const result = await withContext(t.db, async (tx) => {
+    if (!t.ent.features.online_payments) throw conflict("Online payment is not available here. Please pay at the counter.");
+    const creds = await loadCreds(tx);
+    if (!creds) throw conflict("Online payment is not available here. Please pay at the counter.");
+    const order = (await tx.query("select * from orders where table_id = $1 and status in ('open', 'billed') for update", [t.tableId])).rows[0];
+    if (!order) throw notFound("There is no running bill for this table");
+    if (order.status === "open") await billOrder(tx, order);
+    const fresh = (await tx.query("select total, paid_total, invoice_no, order_no from orders where id = $1", [order.id])).rows[0];
+    const due = round2(Number(fresh.total) - Number(fresh.paid_total));
+    if (due <= 0) throw conflict("This bill is already paid");
+    if (tip > due) throw badRequest("Tip looks too high");
+    const amountPaise = Math.round((due + tip) * 100);
+
+    // Reuse a payment the guest already started for the same amount (e.g. they closed Checkout and retried).
+    const existing = (await tx.query(
+      `select provider_order_id from payments where order_id = $1 and status = 'pending' and method = 'online'
+          and amount = $2 and tip = $3 and created_at > now() - interval '15 minutes' order by created_at desc limit 1`,
+      [order.id, due, tip],
+    )).rows[0];
+    let providerOrderId = existing?.provider_order_id as string | undefined;
+    if (!providerOrderId) {
+      const rp = await createProviderOrder(creds, amountPaise, fresh.invoice_no, { order_id: order.id, table: t.tableId });
+      providerOrderId = rp.id;
+      await tx.query(
+        `insert into payments (tenant_id, outlet_id, order_id, method, amount, tip, status, provider_order_id, source)
+         values ($1, $2, $3, 'online', $4, $5, 'pending', $6, 'qr')`,
+        [t.db.tenantId, t.outletId, order.id, due, tip, providerOrderId],
+      );
+    }
+    const info = (await tx.query("select tn.name from tenants tn where tn.id = $1", [t.db.tenantId])).rows[0];
+    return { keyId: creds.keyId, providerOrderId, amountPaise, name: info.name, description: `Bill ${fresh.invoice_no}`, orderId: order.id as string };
+  });
+  publish({ kind: "order", outletId: t.outletId, orderId: result.orderId, tableId: t.tableId });
+  const { orderId: _o, ...checkout } = result;
+  res.status(201).json(checkout);
+});
+
+/** Called by the guest's browser after Checkout succeeds. The signature proves Razorpay saw the payment. */
+publicRouter.post("/t/:token/pay/verify", writeLimiter, async (req, res) => {
+  const t = await resolveTable(req);
+  const input = z.object({
+    razorpay_order_id: z.string().min(5).max(60),
+    razorpay_payment_id: z.string().min(5).max(60),
+    razorpay_signature: z.string().regex(/^[a-f0-9]{64}$/),
+  }).parse(req.body);
+  const result = await withContext(t.db, async (tx) => {
+    const p = (await tx.query(
+      `select p.amount, p.tip from payments p join orders o on o.id = p.order_id
+        where p.provider_order_id = $1 and o.table_id = $2`,
+      [input.razorpay_order_id, t.tableId],
+    )).rows[0];
+    if (!p) throw notFound("Payment not found for this table");
+    const creds = await loadCreds(tx);
+    if (!creds) throw conflict("Online payment is not available");
+    const expected = hmacHex(creds.keySecret, `${input.razorpay_order_id}|${input.razorpay_payment_id}`);
+    if (!safeEqualHex(expected, input.razorpay_signature)) throw badRequest("Payment could not be verified");
+    return capturePayment(tx, input.razorpay_order_id, input.razorpay_payment_id, Math.round((Number(p.amount) + Number(p.tip)) * 100));
+  });
+  if (result.changed) publish({ kind: "order", outletId: result.outletId, orderId: result.orderId, tableId: t.tableId });
+  res.json({ ok: true });
+});
+
+publicRouter.post("/t/:token/requests", writeLimiter, async (req, res) => {
+  const t = await resolveTable(req);
+  const { type } = z.object({ type: z.enum(["call_waiter", "bill", "water"]) }).parse(req.body);
+  await withContext(t.db, async (tx) => {
+    const open = (await tx.query("select id from service_requests where table_id = $1 and type = $2 and status = 'open'", [t.tableId, type])).rows[0];
+    if (!open) {
+      await tx.query("insert into service_requests (tenant_id, outlet_id, table_id, type) values ($1,$2,$3,$4)",
+        [t.db.tenantId, t.outletId, t.tableId, type]);
+    }
+  });
+  publish({ kind: "request", outletId: t.outletId, tableId: t.tableId });
+  res.status(201).json({ ok: true });
+});

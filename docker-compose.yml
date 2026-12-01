@@ -1,0 +1,20 @@
+services:
+  db:
+    image: postgres:16-alpine
+    container_name: ros-postgres
+    environment:
+      POSTGRES_USER: ros_owner
+      POSTGRES_PASSWORD: ros_owner_dev_pw
+      POSTGRES_DB: restaurant_os
+    ports:
+      - "5433:5432"
+    volumes:
+      - ros-pgdata:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ros_owner -d restaurant_os"]
+      interval: 3s
+      timeout: 3s
+      retries: 20
+
+volumes:
+  ros-pgdata:

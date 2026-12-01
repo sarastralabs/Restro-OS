@@ -1,0 +1,48 @@
+{
+  "name": "@ros/desktop",
+  "productName": "Restro OS",
+  "version": "0.1.0",
+  "private": true,
+  "description": "Restro OS for the restaurant's counter and kitchen PC.",
+  "main": "main.cjs",
+  "scripts": {
+    "dev": "electron .",
+    "smoke": "electron . --smoke",
+    "dist:win": "electron-builder --win",
+    "dist:mac": "electron-builder --mac"
+  },
+  "devDependencies": {
+    "electron": "^45.5.0",
+    "electron-builder": "^26.18.0"
+  },
+  "build": {
+    "appId": "com.restroos.desktop",
+    "productName": "Restro OS",
+    "files": [
+      "main.cjs",
+      "preload.cjs",
+      "offline.html",
+      "setup.html",
+      "config.json",
+      "icon.png"
+    ],
+    "directories": {
+      "output": "dist"
+    },
+    "win": {
+      "target": "nsis",
+      "icon": "icon.png"
+    },
+    "nsis": {
+      "oneClick": false,
+      "allowToChangeInstallationDirectory": true,
+      "shortcutName": "Restro OS",
+      "include": "installer.nsh"
+    },
+    "mac": {
+      "target": "dmg",
+      "category": "public.app-category.business",
+      "icon": "icon.png"
+    }
+  }
+}

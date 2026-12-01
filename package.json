@@ -1,0 +1,16 @@
+{
+  "name": "restaurant-os",
+  "private": true,
+  "version": "0.1.0",
+  "scripts": {
+    "db:up": "docker compose up -d db",
+    "db:down": "docker compose down",
+    "db:migrate": "pnpm --filter @ros/api db:migrate",
+    "db:seed": "pnpm --filter @ros/api db:seed",
+    "dev": "pnpm --parallel --filter @ros/api --filter @ros/web dev",
+    "dev:api": "pnpm --filter @ros/api dev",
+    "dev:web": "pnpm --filter @ros/web dev",
+    "test": "pnpm --filter @ros/api test",
+    "typecheck": "pnpm -r typecheck"
+  }
+}

@@ -44,7 +44,7 @@ export function TablesTab({ canManageOutlet, qrEnabled }: { canManageOutlet: boo
     e.preventDefault();
     const f = Object.fromEntries(new FormData(e.currentTarget)) as Record<string, string>;
     try {
-      await api(`/outlets/${outletId}`, { method: "PATCH", body: { serviceChargePct: Number(f.sc), qrOrderMode: f.mode } });
+      await api(`/outlets/${outletId}`, { method: "PATCH", body: { serviceChargePct: Number(f.sc) } });
       await reloadOutlets();
       setError(null);
     } catch (err) {
@@ -62,15 +62,10 @@ export function TablesTab({ canManageOutlet, qrEnabled }: { canManageOutlet: boo
 
       <div className="grid gap-4 md:grid-cols-2">
         {!qrEnabled && <p className="rounded-lg bg-stone-100 p-3 text-sm text-stone-600 md:col-span-2">QR table ordering is not included in your plan. Tables still work for counter and waiter orders.</p>}
-        {outlet && canManageOutlet && qrEnabled && (
+        {outlet && canManageOutlet && (
           <Card title="Ordering settings">
-            <form key={outlet.id + outlet.qr_order_mode + outlet.service_charge_pct} onSubmit={saveSettings} className="space-y-3">
-              <Field label="Guest QR orders">
-                <Select name="mode" defaultValue={outlet.qr_order_mode}>
-                  <option value="approve">Staff approve first (recommended)</option>
-                  <option value="auto">Send straight to the kitchen</option>
-                </Select>
-              </Field>
+            <form key={outlet.id + outlet.service_charge_pct} onSubmit={saveSettings} className="space-y-3">
+              <p className="text-xs text-stone-500">Every order, including guest QR orders, goes straight to the kitchen.</p>
               <Field label="Service charge on dine-in (%)" hint="Optional in India; guests may ask to remove it">
                 <Input name="sc" type="number" min={0} max={20} step="0.5" defaultValue={Number(outlet.service_charge_pct)} />
               </Field>

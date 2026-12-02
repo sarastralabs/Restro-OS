@@ -26,7 +26,8 @@ export function FloorScreen({ staff, outletId, onOpen, onSignOut }: {
   const load = useCallback(async () => {
     try {
       const f = await api<Floor>(`/orders/floor?outletId=${outletId}`);
-      const n = f.requests.length + f.tables.reduce((s, t) => s + t.pending_items + t.ready_items, 0);
+      // Buzz for guest requests and for food that just became ready.
+      const n = f.requests.length + f.tables.reduce((s, t) => s + t.ready_items, 0);
       if (attention.current >= 0 && n > attention.current && Platform.OS !== "web") {
         Haptics.notificationAsync(Haptics.NotificationFeedbackType.Warning).catch(() => {});
       }
@@ -69,7 +70,9 @@ export function FloorScreen({ staff, outletId, onOpen, onSignOut }: {
             <Text style={{ flex: 1, color: colors.ink }}>
               <Text style={{ fontWeight: "700" }}>Table {r.table_name}</Text> · {REQUEST_LABEL[r.type]} · {minutesAgo(r.created_at)}
             </Text>
-            <Button title="Done" variant="secondary" onPress={() => resolve(r.id)} style={{ minHeight: 38 }} />
+            {r.type === "bill"
+              ? <Text style={{ color: colors.muted, fontSize: 12 }}>Counter notified</Text>
+              : <Button title="Done" variant="secondary" onPress={() => resolve(r.id)} style={{ minHeight: 38 }} />}
           </View>
         ))}
 
@@ -97,20 +100,21 @@ function TableTile({ t, onPress }: { t: FloorTable; onPress: () => void }) {
   const theme = useTheme();
   const busy = !!t.order_id;
   const billed = t.order_status === "billed";
-  const border = billed ? colors.green : busy ? theme.brand : colors.line;
-  const bg = billed ? colors.greenSoft : busy ? theme.brandSoft : "#fff";
+  const asked = busy && !billed && !!t.bill_requested;
+  const border = billed ? colors.green : asked ? colors.amber : busy ? theme.brand : colors.line;
+  const bg = billed ? colors.greenSoft : asked ? colors.amberSoft : busy ? theme.brandSoft : "#fff";
   return (
     <Pressable accessibilityRole="button" accessibilityLabel={`Table ${t.name}`} onPress={onPress} style={({ pressed }) => [st.tile, { borderColor: border, backgroundColor: bg, opacity: pressed ? 0.75 : 1 }]}>
-      {(t.pending_items > 0 || t.ready_items > 0) && (
-        <View style={[st.badge, { backgroundColor: t.pending_items ? colors.amber : colors.green }]}>
-          <Text style={st.badgeText}>{t.pending_items ? `${t.pending_items} new` : `${t.ready_items} ready`}</Text>
+      {busy && (t.ready_items > 0 || t.kitchen_items > 0 || t.served_items > 0) && (
+        <View style={[st.badge, { backgroundColor: t.ready_items ? colors.green : t.kitchen_items ? colors.amber : colors.muted }]}>
+          <Text style={st.badgeText}>{t.ready_items ? `${t.ready_items} ready` : t.kitchen_items ? `${t.kitchen_items} ${t.cooking_items === t.kitchen_items ? "cooking" : "in kitchen"}` : "Served"}</Text>
         </View>
       )}
       <Text style={[st.tileName, { color: busy ? (billed ? colors.green : theme.brandDark) : colors.ink }]}>{t.name}</Text>
       {busy ? (
         <>
           <Text style={st.tileSub}>{inr(t.total ?? 0)}</Text>
-          <Text style={st.tileSub}>{minutesAgo(t.order_started!)}</Text>
+          <Text style={st.tileSub}>{billed ? "Bill printed" : asked ? "Bill requested" : minutesAgo(t.order_started!)}</Text>
         </>
       ) : (
         <Text style={[st.tileSub, { color: colors.muted }]}>{t.seats} seats</Text>

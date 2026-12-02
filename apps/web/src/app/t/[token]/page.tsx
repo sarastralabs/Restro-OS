@@ -2,18 +2,18 @@
 
 import { useParams } from "next/navigation";
 import { useCallback, useEffect, useMemo, useState } from "react";
-import { formatINR, type Branding } from "@ros/shared";
-import { CartList, FoodDot, OptionsSheet, Sheet, newCartLine, toLineInput } from "@/components/menu";
+import { ALLERGENS, SPICE_LABELS, allergenLabel, dietTagLabel, formatINR, type Branding } from "@ros/shared";
+import { CartList, ComboLines, FoodDot, OptionsSheet, Sheet, newCartLine, toLineInput } from "@/components/menu";
 import { Button, ErrorNote, Input } from "@/components/ui";
 import { API_BASE, api } from "@/lib/api";
 import { useLive } from "@/lib/live";
 import { openCheckout } from "@/lib/razorpay";
-import type { CartLine, MenuCategory, MenuItem } from "@/lib/types";
-import { cartLinePrice } from "@/lib/types";
+import type { CartLine, ComboPart, MenuCategory, MenuItem } from "@/lib/types";
+import { cartLinePrice, needsOptions, suggestionsFor } from "@/lib/types";
 
-interface GuestOrderItem { id: string; name: string; variant: string | null; addons: { name: string; price: number }[]; qty: number; unit_price: string; status: string }
+interface GuestOrderItem { id: string; name: string; variant: string | null; addons: { name: string; price: number }[]; qty: number; unit_price: string; status: string; combo?: ComboPart[] }
 interface GuestData {
-  info: { restaurant: string; outlet: string; address: string | null; table_name: string; qr_order_mode: "auto" | "approve"; service_charge_pct: string };
+  info: { restaurant: string; outlet: string; address: string | null; table_name: string; kitchen_screen: boolean; service_charge_pct: string };
   menu: MenuCategory[];
   order: null | { id: string; order_no: number; status: string; subtotal: string; discount: string; service_charge: string; tax_total: string; round_off: string; total: string; paid_total: string; items: GuestOrderItem[] };
   openRequests: string[];
@@ -24,8 +24,8 @@ interface GuestData {
 }
 
 const STATUS_TEXT: Record<string, string> = {
-  pending: "Waiting for staff to confirm",
-  new: "Sent to kitchen",
+  pending: "In the kitchen",
+  new: "In the kitchen",
   preparing: "Being cooked",
   ready: "Ready — on its way",
   served: "Served",
@@ -37,8 +37,15 @@ export default function GuestMenuPage() {
   const [error, setError] = useState<string | null>(null);
   const [cart, setCart] = useState<CartLine[]>([]);
   const [choosing, setChoosing] = useState<MenuItem | null>(null);
+  const [choosingUpsell, setChoosingUpsell] = useState<string | undefined>(undefined);
+  // The dish just added, for the "Goes well with" panel.
+  const [justAdded, setJustAdded] = useState<string | null>(null);
   const [view, setView] = useState<"menu" | "cart" | "order">("menu");
   const [vegOnly, setVegOnly] = useState(false);
+  // Guest filters: show only Jain / vegan dishes, and hide dishes containing chosen allergens.
+  const [diet, setDiet] = useState<string[]>([]);
+  const [avoid, setAvoid] = useState<string[]>([]);
+  const [filterOpen, setFilterOpen] = useState(false);
   const [q, setQ] = useState("");
   const [toast, setToast] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
@@ -81,22 +88,28 @@ export default function GuestMenuPage() {
 
   const flash = (msg: string) => { setToast(msg); setTimeout(() => setToast(null), 2500); };
 
-  const add = (item: MenuItem) => {
-    if (item.variants.length || item.addons.length) return setChoosing(item);
+  /** upsellOf: the dish whose "goes well with" suggestion this came from. */
+  const add = (item: MenuItem, upsellOf?: string) => {
+    if (needsOptions(item)) {
+      setChoosingUpsell(upsellOf);
+      return setChoosing(item);
+    }
     setCart((c) => {
-      const same = c.find((l) => l.item.id === item.id && !l.variant && !l.addons.length && !l.notes);
-      return same ? c.map((l) => (l === same ? { ...l, qty: l.qty + 1 } : l)) : [...c, newCartLine(item, null, [])];
+      const same = c.find((l) => l.item.id === item.id && !l.variant && !l.addons.length && !l.notes && l.upsellOf === upsellOf);
+      return same ? c.map((l) => (l === same ? { ...l, qty: l.qty + 1 } : l)) : [...c, { ...newCartLine(item, null, []), upsellOf }];
     });
+    // After a dish (not a suggestion) is added, offer what goes well with it.
+    setJustAdded(upsellOf ? null : item.id);
   };
   const countInCart = (id: string) => cart.filter((l) => l.item.id === id).reduce((s, l) => s + l.qty, 0);
 
   async function placeOrder() {
     setBusy(true);
     try {
-      const r = await api<{ needsApproval: boolean }>(`/public/t/${token}/orders`, { method: "POST", body: { items: cart.map(toLineInput) } });
+      await api(`/public/t/${token}/orders`, { method: "POST", body: { items: cart.map(toLineInput) } });
       setCart([]);
       setView("order");
-      flash(r.needsApproval ? "Order placed! Staff will confirm it shortly." : "Order sent to the kitchen!");
+      flash("Order sent to the kitchen!");
       load();
     } catch (e) {
       flash((e as Error).message);
@@ -118,15 +131,19 @@ export default function GuestMenuPage() {
   const categories = useMemo(() => {
     const query = q.trim().toLowerCase();
     return (data?.menu ?? [])
-      .map((c) => ({ ...c, items: c.items.filter((i) => (!vegOnly || i.food_type === "veg") && (!query || i.name.toLowerCase().includes(query))) }))
+      .map((c) => ({ ...c, items: c.items.filter((i) => (!vegOnly || i.food_type === "veg") && (!query || i.name.toLowerCase().includes(query))
+        && diet.every((t) => i.diet_tags?.includes(t)) && !avoid.some((a) => i.allergens?.includes(a))) }))
       .filter((c) => c.items.length);
-  }, [data, vegOnly, q]);
+  }, [data, vegOnly, q, diet, avoid]);
 
   if (error) return <div className="grid min-h-screen place-items-center p-6 text-center"><div><div className="text-4xl">🍽️</div><p className="mt-3 text-stone-600">{error}</p></div></div>;
   if (!data) return <div className="p-10 text-center text-sm text-stone-500">Loading menu…</div>;
 
   const cartTotal = cart.reduce((s, l) => s + cartLinePrice(l), 0);
   const cartCount = cart.reduce((s, l) => s + l.qty, 0);
+  const allItems = new Map(data.menu.flatMap((c) => c.items).map((i) => [i.id, i]));
+  // "Add something to go with it?" in the cart: suggestions for what is in the cart, not already in it.
+  const cartSuggestions = suggestionsFor(data.menu, cart.map((l) => l.item.id), cart.map((l) => l.item.id), 3);
   const order = data.order;
 
   return (
@@ -175,6 +192,18 @@ export default function GuestMenuPage() {
               <input type="checkbox" className="accent-green-600" checked={vegOnly} onChange={(e) => setVegOnly(e.target.checked)} /> Veg only
             </label>
           </div>
+          <div className="mt-2 flex gap-1.5 overflow-x-auto pb-1">
+            {(["jain", "vegan"] as const).map((t) => (
+              <button key={t} onClick={() => setDiet((d) => (d.includes(t) ? d.filter((x) => x !== t) : [...d, t]))} aria-pressed={diet.includes(t)}
+                className={`shrink-0 rounded-full px-3 py-1 text-xs font-medium ring-1 ${diet.includes(t) ? "bg-green-700 text-white ring-green-700" : "bg-white text-stone-700 ring-stone-200"}`}>
+                {dietTagLabel(t)}
+              </button>
+            ))}
+            <button onClick={() => setFilterOpen(true)} aria-pressed={avoid.length > 0}
+              className={`shrink-0 rounded-full px-3 py-1 text-xs font-medium ring-1 ${avoid.length ? "bg-amber-600 text-white ring-amber-600" : "bg-white text-stone-700 ring-stone-200"}`}>
+              {avoid.length ? `Avoiding ${avoid.length} allergen${avoid.length > 1 ? "s" : ""}` : "Allergies?"}
+            </button>
+          </div>
           <nav className="sticky top-[104px] z-[5] -mx-4 mt-3 flex gap-1.5 overflow-x-auto bg-stone-50 px-4 py-2">
             {categories.map((c) => (
               <a key={c.id} href={`#c-${c.id}`} className="shrink-0 rounded-full bg-white px-3 py-1 text-sm ring-1 ring-stone-200">{c.name}</a>
@@ -189,21 +218,34 @@ export default function GuestMenuPage() {
                   return (
                     <div key={i.id} className="flex items-start justify-between gap-3 py-3">
                       <div className="min-w-0">
-                        <div className="flex items-center gap-1.5"><FoodDot type={i.food_type} /><span className="font-medium">{i.name}</span></div>
+                        <div className="flex items-center gap-1.5">
+                          <FoodDot type={i.food_type} />
+                          {(i.diet_tags ?? []).filter((t) => t === "chefs_special" || t === "new").map((t) => (
+                            <span key={t} className="rounded bg-amber-100 px-1.5 py-0.5 text-[10px] font-semibold uppercase tracking-wide text-amber-800">{dietTagLabel(t)}</span>
+                          ))}
+                        </div>
+                        <div className="mt-0.5 font-medium">{i.name}</div>
                         <div className="mt-0.5 text-sm tabular-nums">
                           {i.variants.length ? `from ${formatINR(Math.min(...i.variants.map((v) => Number(v.price))))}` : formatINR(i.price)}
                         </div>
                         {i.description && <p className="mt-1 text-xs text-stone-500">{i.description}</p>}
+                        <GuestDishTags item={i} />
                       </div>
-                      {!data.guestOrdering ? (
-                        i.is_available ? null : <span className="shrink-0 text-xs font-medium text-stone-400">Sold out</span>
-                      ) : i.is_available ? (
-                        <button onClick={() => add(i)} className="shrink-0 rounded-lg border border-green-600 bg-white px-4 py-1.5 text-sm font-semibold text-green-700 shadow-sm">
-                          {n ? `${n} added +` : "ADD"}
-                        </button>
-                      ) : (
-                        <span className="shrink-0 text-xs font-medium text-stone-400">Sold out</span>
-                      )}
+                      <div className="flex shrink-0 flex-col items-center">
+                        {/* eslint-disable-next-line @next/next/no-img-element */}
+                        {i.photo_url && <img src={API_BASE + i.photo_url} alt={i.name} loading="lazy" className="h-24 w-24 rounded-xl object-cover" />}
+                        <div className={i.photo_url ? "-mt-4" : ""}>
+                          {!data.guestOrdering ? (
+                            i.is_available ? null : <span className="rounded bg-white px-2 text-xs font-medium text-stone-400">Sold out</span>
+                          ) : i.is_available ? (
+                            <button onClick={() => add(i)} className="rounded-lg border border-green-600 bg-white px-4 py-1.5 text-sm font-semibold text-green-700 shadow-sm">
+                              {n ? `${n} added +` : "ADD"}
+                            </button>
+                          ) : (
+                            <span className="rounded bg-white px-2 text-xs font-medium text-stone-400">Sold out</span>
+                          )}
+                        </div>
+                      </div>
                     </div>
                   );
                 })}
@@ -233,7 +275,8 @@ export default function GuestMenuPage() {
                     <li key={i.id} className="flex justify-between gap-2 py-2 text-sm">
                       <div>
                         <div className="font-medium">{i.qty} × {i.name}{i.variant ? ` (${i.variant})` : ""}</div>
-                        <div className={`text-xs ${i.status === "ready" ? "text-green-700" : i.status === "pending" ? "text-amber-700" : "text-stone-500"}`}>{STATUS_TEXT[i.status]}</div>
+                        <ComboLines parts={i.combo} />
+                        <div className={`text-xs ${i.status === "ready" ? "text-green-700" : i.status === "new" || i.status === "preparing" ? "text-amber-700" : "text-stone-500"}`}>{STATUS_TEXT[i.status]}</div>
                       </div>
                       <span className="tabular-nums">{formatINR(i.qty * (Number(i.unit_price) + i.addons.reduce((s, a) => s + Number(a.price), 0)))}</span>
                     </li>
@@ -251,13 +294,9 @@ export default function GuestMenuPage() {
                 )}
               </div>
               {data.onlinePay && Number(order.total) > Number(order.paid_total) && (
-                order.items.some((i) => i.status === "pending") ? (
-                  <p className="rounded-lg bg-amber-50 px-3 py-2 text-center text-sm text-amber-800">You can pay online once staff confirm your latest items.</p>
-                ) : (
-                  <Button className="w-full bg-green-700 py-3 hover:bg-green-800" disabled={busy} onClick={() => setPaying(true)}>
-                    {busy ? "Opening payment…" : `Pay online · ${formatINR(Number(order.total) - Number(order.paid_total))}`}
-                  </Button>
-                )
+                <Button className="w-full bg-green-700 py-3 hover:bg-green-800" disabled={busy} onClick={() => setPaying(true)}>
+                  {busy ? "Opening payment…" : `Pay online · ${formatINR(Number(order.total) - Number(order.paid_total))}`}
+                </Button>
               )}
               <div className="grid grid-cols-2 gap-2">
                 <Button variant="secondary" onClick={() => request("water")} disabled={data.openRequests.includes("water")}>💧 Water</Button>
@@ -273,6 +312,14 @@ export default function GuestMenuPage() {
 
       {cartCount > 0 && view !== "order" && (
         <div className="fixed inset-x-0 bottom-0 z-20 mx-auto max-w-lg p-3">
+          {justAdded && view === "menu" && (
+            <SuggestStrip
+              title={`Goes well with ${allItems.get(justAdded)?.name ?? "your dish"}`}
+              suggestions={suggestionsFor(data.menu, [justAdded], cart.map((l) => l.item.id), 3)}
+              onAdd={(s) => add(s.item, s.upsellOf)}
+              onClose={() => setJustAdded(null)}
+            />
+          )}
           <button onClick={() => setView("cart")} className="flex w-full items-center justify-between rounded-xl bg-green-700 px-4 py-3.5 text-white shadow-lg">
             <span className="text-sm font-medium">{cartCount} item{cartCount > 1 ? "s" : ""} · {formatINR(cartTotal)}</span>
             <span className="font-semibold">View cart →</span>
@@ -283,8 +330,13 @@ export default function GuestMenuPage() {
       {view === "cart" && (
         <Sheet title="Your cart" onClose={() => setView("menu")}>
           <CartList lines={cart} onChange={(l) => { setCart(l); if (!l.length) setView("menu"); }} />
+          {cartSuggestions.length > 0 && (
+            <div className="mt-3">
+              <SuggestStrip title="Add something to go with it?" suggestions={cartSuggestions} onAdd={(s) => add(s.item, s.upsellOf)} />
+            </div>
+          )}
           <p className="mt-2 text-xs text-stone-500">
-            {data.info.qr_order_mode === "approve" ? "Staff will confirm your order before it goes to the kitchen." : "Your order goes straight to the kitchen."}
+            Your order goes straight to the kitchen. You can follow it under “Your order”.
           </p>
           <Button className="mt-4 w-full bg-green-700 py-3 hover:bg-green-800" disabled={busy} onClick={placeOrder}>Place order · {formatINR(cartTotal)}</Button>
         </Sheet>
@@ -294,7 +346,41 @@ export default function GuestMenuPage() {
         <TipSheet due={Number(order.total) - Number(order.paid_total)} onClose={() => setPaying(false)} onPay={payOnline} />
       )}
 
-      {choosing && <OptionsSheet item={choosing} onClose={() => setChoosing(null)} onConfirm={(l) => { setCart((c) => [...c, l]); setChoosing(null); }} />}
+      {choosing && (
+        <OptionsSheet
+          item={choosing}
+          onClose={() => setChoosing(null)}
+          onConfirm={(l) => {
+            setCart((c) => [...c, { ...l, upsellOf: choosingUpsell }]);
+            setJustAdded(choosingUpsell ? null : choosing.id);
+            setChoosing(null);
+            setChoosingUpsell(undefined);
+          }}
+        />
+      )}
+
+      {filterOpen && (
+        <Sheet title="Hide dishes that contain" onClose={() => setFilterOpen(false)}>
+          <div className="flex flex-wrap gap-2">
+            {ALLERGENS.map((a) => {
+              const on = avoid.includes(a.key);
+              return (
+                <button key={a.key} aria-pressed={on} onClick={() => setAvoid((v) => (on ? v.filter((x) => x !== a.key) : [...v, a.key]))}
+                  className={`rounded-full px-3 py-1.5 text-sm ring-1 ${on ? "bg-amber-600 font-medium text-white ring-amber-600" : "bg-white text-stone-700 ring-stone-200"}`}>
+                  {a.label}
+                </button>
+              );
+            })}
+          </div>
+          <p className="mt-3 text-xs text-stone-500">
+            Based on what the restaurant has listed for each dish. If you have a serious allergy, please also tell your waiter.
+          </p>
+          <div className="mt-4 flex gap-2">
+            <Button variant="secondary" className="flex-1" onClick={() => setAvoid([])}>Clear</Button>
+            <Button className="flex-1 bg-green-700 hover:bg-green-800" onClick={() => setFilterOpen(false)}>Show dishes</Button>
+          </div>
+        </Sheet>
+      )}
 
       {toast && (
         <div className="fixed inset-x-0 top-4 z-50 mx-auto w-fit max-w-[90%] rounded-full bg-stone-900 px-4 py-2 text-sm text-white shadow-lg" role="status">{toast}</div>
@@ -328,6 +414,54 @@ function TipSheet({ due, onClose, onPay }: { due: number; onClose: () => void; o
       </Button>
       <p className="mt-2 text-center text-xs text-stone-500">Secured by Razorpay · UPI, cards, wallets</p>
     </Sheet>
+  );
+}
+
+/** "Goes well with …": one-tap add for suggested dishes. */
+function SuggestStrip({ title, suggestions, onAdd, onClose }: {
+  title: string;
+  suggestions: { item: MenuItem; upsellOf: string }[];
+  onAdd: (s: { item: MenuItem; upsellOf: string }) => void;
+  onClose?: () => void;
+}) {
+  if (!suggestions.length) return null;
+  return (
+    <div className="mb-2 rounded-xl bg-white p-3 shadow-lg ring-1 ring-stone-200">
+      <div className="mb-2 flex items-center justify-between">
+        <span className="text-sm font-semibold">{title}</span>
+        {onClose && <button onClick={onClose} aria-label="Close suggestions" className="px-1 text-lg leading-none text-stone-400">×</button>}
+      </div>
+      <div className="flex gap-2 overflow-x-auto">
+        {suggestions.map((s) => (
+          <button key={s.item.id} onClick={() => onAdd(s)}
+            className="flex w-28 shrink-0 flex-col overflow-hidden rounded-lg text-left ring-1 ring-stone-200">
+            {/* eslint-disable-next-line @next/next/no-img-element */}
+            {s.item.photo_url ? <img src={API_BASE + s.item.photo_url} alt="" className="h-16 w-full object-cover" /> : <div className="grid h-16 place-items-center bg-stone-50"><FoodDot type={s.item.food_type} /></div>}
+            <span className="truncate px-2 pt-1 text-xs font-medium">{s.item.name}</span>
+            <span className="flex items-center justify-between px-2 pb-1.5 text-xs">
+              <span className="tabular-nums text-stone-600">{formatINR(s.item.variants.length ? Math.min(...s.item.variants.map((v) => Number(v.price))) : s.item.price)}</span>
+              <span className="font-semibold text-green-700">+ Add</span>
+            </span>
+          </button>
+        ))}
+      </div>
+    </div>
+  );
+}
+
+/** Jain / vegan, spice level and allergens under a dish on the guest menu. */
+function GuestDishTags({ item }: { item: MenuItem }) {
+  const diet = (item.diet_tags ?? []).filter((t) => t === "jain" || t === "vegan").map(dietTagLabel);
+  const spice = item.spice_level ? `${"🌶".repeat(item.spice_level)} ${SPICE_LABELS[item.spice_level]}` : null;
+  if (!diet.length && !spice && !item.allergens?.length) return null;
+  return (
+    <div className="mt-1.5 flex flex-wrap gap-1">
+      {diet.map((d) => <span key={d} className="rounded bg-green-50 px-1.5 py-0.5 text-[11px] font-medium text-green-800">{d}</span>)}
+      {spice && <span className="rounded bg-red-50 px-1.5 py-0.5 text-[11px] text-red-700">{spice}</span>}
+      {item.allergens?.length ? (
+        <span className="rounded bg-amber-50 px-1.5 py-0.5 text-[11px] text-amber-900">Contains {item.allergens.map(allergenLabel).join(", ").toLowerCase()}</span>
+      ) : null}
+    </div>
   );
 }
 

@@ -8,6 +8,7 @@ import { audit } from "../lib/audit.ts";
 import { loadEntitlements, normalizeFeatures, normalizeLimits } from "../lib/entitlements.ts";
 import { badRequest, conflict, notFound } from "../lib/http.ts";
 import { hashPassword } from "../lib/security.ts";
+import { decodeImage } from "../lib/images.ts";
 import { assignRestaurantId } from "../lib/ids.ts";
 import { randomUUID } from "node:crypto";
 
@@ -215,14 +216,6 @@ const brandingSchema = z.object({
   logoBase64: z.string().max(420_000).nullable().optional(),
 });
 
-/** Checks the file's real type from its first bytes; the browser's claim is not trusted. SVG is refused (it can carry scripts). */
-function sniffImage(buf: Buffer): "image/png" | "image/jpeg" | "image/webp" | null {
-  if (buf.length > 8 && buf.subarray(0, 8).equals(Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]))) return "image/png";
-  if (buf.length > 3 && buf[0] === 0xff && buf[1] === 0xd8 && buf[2] === 0xff) return "image/jpeg";
-  if (buf.length > 12 && buf.subarray(0, 4).toString("ascii") === "RIFF" && buf.subarray(8, 12).toString("ascii") === "WEBP") return "image/webp";
-  return null;
-}
-
 adminRouter.put("/tenants/:id/branding", async (req, res) => {
   const id = z.string().uuid().parse(req.params.id);
   const input = brandingSchema.parse(req.body);
@@ -232,10 +225,7 @@ adminRouter.put("/tenants/:id/branding", async (req, res) => {
     logo = null;
     mime = null;
   } else if (input.logoBase64 !== undefined) {
-    logo = Buffer.from(input.logoBase64.replace(/^data:[^,]+,/, ""), "base64");
-    if (logo.length > 300_000) throw badRequest("The logo must be 300 KB or smaller");
-    mime = sniffImage(logo);
-    if (!mime) throw badRequest("The logo must be a PNG, JPEG or WebP image");
+    ({ data: logo, mime } = decodeImage(input.logoBase64, 300_000, "The logo"));
   }
   const branding = await withContext(req.auth!.db, async (tx) => {
     const exists = (await tx.query("select 1 from tenants where id = $1", [id])).rows[0];

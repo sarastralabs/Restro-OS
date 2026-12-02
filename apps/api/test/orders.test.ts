@@ -1,5 +1,5 @@
 // End-to-end order flow: waiter order -> KOTs per station -> kitchen -> bill (GST) -> payment,
-// and guest QR ordering with staff approval. Needs a migrated + seeded database.
+// and guest QR ordering straight to the kitchen. Needs a migrated + seeded database.
 import assert from "node:assert/strict";
 import type { AddressInfo } from "node:net";
 import { after, before, describe, it } from "node:test";
@@ -76,12 +76,14 @@ describe("order flow", () => {
     const dup = await call("/orders", { method: "POST", token: owner, body: { outletId, type: "dine_in", tableId: table.id } });
     assert.equal(dup.status, 409);
 
-    // No kitchen display in the plans for now: staff mark dishes served straight from "sent".
+    // Indiranagar has a kitchen screen: food goes out only once the kitchen marks it ready.
+    assert.equal((await call(`/kds/items/${order.items[0].id}`, { method: "PATCH", token: owner, body: { status: "served" } })).status, 409, "not ready yet");
+    for (const kotId of new Set<string>(order.items.map((i: any) => i.kot_id))) {
+      assert.equal((await call(`/kds/kots/${kotId}/bump`, { method: "POST", token: owner })).status, 200);
+    }
     for (const i of order.items) {
       assert.equal((await call(`/kds/items/${i.id}`, { method: "PATCH", token: owner, body: { status: "served" } })).status, 200);
     }
-    const kitchenScreen = await call(`/kds/kots/${order.items[0].kot_id}/bump`, { method: "POST", token: owner });
-    assert.equal(kitchenScreen.status, 403, "kitchen display is off in the plan");
 
     // 10% discount, bill, then split payment: UPI 300 + cash 300 (change returned).
     await call(`/orders/${order.id}/discount`, { method: "POST", token: owner, body: { pct: 10, reason: "regular" } });
@@ -102,7 +104,7 @@ describe("order flow", () => {
     assert.ok((await freeTables()).some((t: any) => t.id === table.id), "table is free again");
   });
 
-  it("guest QR order waits for approval, then goes to the kitchen", async () => {
+  it("a guest QR order goes straight to the kitchen", async () => {
     const tables = await freeTables();
     const table = tables[tables.length - 1];
     const guestMenu = await call(`/public/t/${table.qr_token}`);
@@ -115,21 +117,19 @@ describe("order flow", () => {
       method: "POST", body: { items: [{ itemId: lime.id, variantId: lime.variants[0].id, qty: 2 }], guestName: "Priya" },
     });
     assert.equal(placed.status, 201, JSON.stringify(placed.body));
-    assert.equal(placed.body.needsApproval, true);
 
     const view = await call(`/public/t/${table.qr_token}`);
-    assert.equal(view.body.order.items[0].status, "pending");
-    assert.equal(Number(view.body.order.total), 0, "pending items are not billed yet");
+    assert.equal(view.body.order.items[0].status, "new", "in the kitchen, no approval step");
+    assert.ok(Number(view.body.order.total) > 0, "on the bill straight away");
 
     await call(`/public/t/${table.qr_token}/requests`, { method: "POST", body: { type: "call_waiter" } });
     const floor = await call(`/orders/floor?outletId=${outletId}`, { token: owner });
     assert.ok(floor.body.requests.some((r: any) => r.table_id === table.id && r.type === "call_waiter"));
     const row = floor.body.tables.find((t: any) => t.id === table.id);
-    assert.equal(row.pending_items, 1);
-
-    const approved = await call(`/orders/${row.order_id}/approve`, { method: "POST", token: owner });
-    assert.equal(approved.status, 200);
-    assert.ok(approved.body.order.items.every((i: any) => i.status === "new" && i.kot_no && i.station === "bar"));
+    assert.equal(row.kitchen_items, 1);
+    const detail = (await call(`/orders/${row.order_id}`, { token: owner })).body.order;
+    assert.ok(detail.items.every((i: any) => i.status === "new" && i.kot_no && i.station === "bar"), "on a bar ticket");
+    assert.equal((await call(`/orders/${row.order_id}/approve`, { method: "POST", token: owner })).status, 404, "no approval step any more");
 
     // Clean up so the test can run again.
     const cancel = await call(`/orders/${row.order_id}/cancel`, { method: "POST", token: owner, body: { reason: "test cleanup" } });
@@ -149,17 +149,22 @@ describe("order flow", () => {
     assert.equal(urbanMenu.body.categories.length, 0, "Spice Garden's menu is invisible to Urban Bites");
   });
 
-  it("waiters cannot void items already sent to the kitchen", async () => {
+  it("waiters can cancel a dish the kitchen hasn't started, not one already served", async () => {
     const waiter = await call("/auth/pin-login", { method: "POST", body: { staffCode: "881001", pin: "1111", device: "mobile" } });
     const [table] = await freeTables();
     const created = await call("/orders", {
       method: "POST", token: waiter.body.token,
-      body: { outletId, type: "dine_in", tableId: table.id, items: [{ itemId: item("Dal Makhani").id, qty: 1 }] },
+      body: { outletId, type: "dine_in", tableId: table.id, items: [{ itemId: item("Dal Makhani").id, qty: 1 }, { itemId: item("Butter Naan").id, qty: 2 }] },
     });
     assert.equal(created.status, 201);
     const order = created.body.order;
-    const voidTry = await call(`/orders/${order.id}/items/${order.items[0].id}/void`, { method: "POST", token: waiter.body.token, body: { reason: "changed mind" } });
-    assert.equal(voidTry.status, 403);
+    const [dal, naan] = order.items;
+    const cancelNew = await call(`/orders/${order.id}/items/${naan.id}/void`, { method: "POST", token: waiter.body.token, body: { reason: "guest changed mind" } });
+    assert.equal(cancelNew.status, 200, JSON.stringify(cancelNew.body));
+    await call(`/kds/kots/${dal.kot_id}/bump`, { method: "POST", token: owner });
+    assert.equal((await call(`/kds/items/${dal.id}`, { method: "PATCH", token: waiter.body.token, body: { status: "served" } })).status, 200);
+    const voidServed = await call(`/orders/${order.id}/items/${dal.id}/void`, { method: "POST", token: waiter.body.token, body: { reason: "changed mind" } });
+    assert.equal(voidServed.status, 403, "a manager must void served food");
     const cancel = await call(`/orders/${order.id}/cancel`, { method: "POST", token: owner, body: { reason: "test cleanup" } });
     assert.equal(cancel.status, 200);
   });

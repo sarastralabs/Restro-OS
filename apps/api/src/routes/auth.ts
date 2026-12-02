@@ -98,7 +98,7 @@ function recordFailure(key: string) {
   pinFailures.set(key, { count: fresh ? 1 : f!.count + 1, until: Date.now() + LOCK_MS });
 }
 
-type PinMatch = { userId: string; tenantId: string; outletId: string; role: Role; deviceId: string | null } | { blocked: true } | null;
+type PinMatch = { userId: string; tenantId: string; outletId: string; role: Role; deviceId: string | null } | { blocked: true; kitchen?: boolean } | null;
 
 authRouter.post("/pin-login", limiter, async (req, res) => {
   const input = pinSchema.parse(req.body);
@@ -118,24 +118,30 @@ authRouter.post("/pin-login", limiter, async (req, res) => {
       if (!ent?.features.waiter_app) return { blocked: true };
       return { userId: u.id, tenantId: u.tenant_id, outletId: u.outlet_id, role: u.role as Role, deviceId: null };
     }
-    // Desktop PINs only work on a registered computer, and only the counter PIN of its own outlet.
+    // Desktop PINs only work on a registered computer, and only its own outlet's counter PIN or kitchen PIN.
     if (!input.deviceToken) throw unauthorized("Set up this computer with the setup code from the owner's dashboard");
     const d = await deviceFromToken(tx, input.deviceToken);
     if (d.tenantSlug !== input.tenantSlug) return null;
     const outlet = (await tx.query("select * from auth_outlet_by_code($1, $2)", [d.tenantSlug, d.outletCode])).rows[0];
     if (!outlet || !outlet.outlet_active || outlet.tenant_status !== "active") return null;
-    const user = (await tx.query("select * from auth_user_by_pin($1, $2)", [outlet.outlet_id, pinLookup(outlet.tenant_id, pin)])).rows[0];
-    if (!user || !user.is_active || !PIN_ROLES_BY_DEVICE.desktop.includes(user.role) || user.counter_outlet_id !== outlet.outlet_id) return null;
+    const user = (await tx.query(
+      "select * from auth_user_by_pin($1, $2) where counter_outlet_id = $1 or kitchen_outlet_id = $1",
+      [outlet.outlet_id, pinLookup(outlet.tenant_id, pin)],
+    )).rows[0];
+    if (!user || !user.is_active || !PIN_ROLES_BY_DEVICE.desktop.includes(user.role)) return null;
     const ent = await loadEntitlements(tx, outlet.tenant_id);
     if (!ent?.features.desktop_app) return { blocked: true };
+    // The kitchen PIN works only while the outlet has a kitchen screen (owner's switch, allowed by the plan).
+    if (user.kitchen_outlet_id === outlet.outlet_id && !(user.kitchen_screen && ent.features.kitchen_display)) return { blocked: true, kitchen: true };
     return { userId: user.id, tenantId: outlet.tenant_id, outletId: outlet.outlet_id, role: user.role as Role, deviceId: d.deviceId };
   });
   if (!found) {
     recordFailure(lockKey);
-    throw unauthorized(device === "mobile" ? "Wrong Waiter ID or PIN" : "Wrong counter PIN");
+    throw unauthorized(device === "mobile" ? "Wrong Waiter ID or PIN" : "Wrong PIN");
   }
   pinFailures.delete(lockKey);
   if ("blocked" in found) {
+    if (found.kitchen) throw new PlanError("This outlet's kitchen screen is switched off. Ask the owner to turn it on in the dashboard.");
     throw new PlanError(device === "mobile" ? "The waiter app is not included in this restaurant's plan." : "The desktop app is not included in this restaurant's plan.");
   }
 
@@ -147,7 +153,7 @@ authRouter.post("/pin-login", limiter, async (req, res) => {
     await audit(tx, req, { action: "auth.pin_login", entity: "user", entityId: found.userId, outletId: found.outletId, meta: { device, deviceId: found.deviceId } });
     return u;
   });
-  if (!user) throw unauthorized(device === "mobile" ? "Wrong Waiter ID or PIN" : "Wrong counter PIN");
+  if (!user) throw unauthorized(device === "mobile" ? "Wrong Waiter ID or PIN" : "Wrong PIN");
 
   const token = signToken({ sub: user.id, tid: user.tenantId, role: user.role, oid: found.outletId, kind: "pin", ...(found.deviceId ? { did: found.deviceId } : {}) });
   res.json({ token, user: { ...user, outletIds: [found.outletId] }, outletId: found.outletId });

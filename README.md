@@ -9,18 +9,23 @@ Multi-tenant restaurant platform: one system for every restaurant on it. A Super
 | Screen | URL | Who |
 | --- | --- | --- |
 | Guest QR menu | `/t/<table code>` | Anyone at the table (no login) |
-| Counter (POS) | `/pos` | Owner, manager, cashier |
-| Floor (waiter) | `/waiter` | Owner, manager, waiter (works on a phone) |
-| Kitchen display | `/kds` | Owner, manager, kitchen, cashier |
-| Dashboard | `/dashboard` | Owner, manager: reports, menu, tables & QR, staff |
+| Counter (POS) | `/pos` | Owner, manager, counter: takeaway and delivery orders; every table live; bills and payments |
+| Floor | `/waiter` | Owner, manager, counter, waiter (also the waiter app): table orders |
+| Live tables | `/live` | Owner, manager, counter: every running table and order at a glance (also a Dashboard tab) |
+| Kitchen display | `/kds` | Owner, manager, kitchen (only at outlets with the kitchen screen on) |
+| Dashboard | `/dashboard` | Owner, manager: live tables, reports, menu, tables & QR, staff |
 
 How an order flows:
 
-1. A guest scans the table QR and orders. By default staff approve QR items first; an outlet can switch to sending them straight to the kitchen.
-2. Accepted items become KOTs, one per kitchen station (kitchen, tandoor, bar), and appear on the kitchen display.
-3. Cooks tap New → Cooking → Ready. The waiter's floor and the guest's phone update live.
-4. The cashier prints the bill. It gets a GST invoice number, with tax shown as CGST + SGST.
+1. A waiter taps a table on the **Floor**, picks dishes and sends them, or a guest orders from the table QR. More rounds go on the same order until it's paid. On the **Counter** screen a table is its bill only; table orders are taken on the Floor, which the counter computer has too. There is no approval step: every order goes **straight to the kitchen**, as KOTs, one per station (kitchen, tandoor, bar).
+2. The food's status depends on whether the outlet has a kitchen screen (see [Kitchen screen](#kitchen-screen-optional-per-outlet)):
+   - **No kitchen screen:** In kitchen → **Served**, tapped by the waiter or the counter.
+   - **Kitchen screen on:** In kitchen → Cooking → Ready (cooks tap these) → **Served** (floor staff).
+3. The status shows live on the counter, the waiter app, the guest's QR page and the dashboard's **Live tables** tab. Ready food makes the counter beep and the waiter's phone buzz.
+4. The waiter taps **Request bill** (or the guest taps Ask for bill on the QR page). The table turns amber on the Counter with "Bill requested" and a beep. The cashier opens it, can add a discount, and prints the bill. It gets a GST invoice number, with tax shown as CGST + SGST.
 5. Payment is recorded as UPI, card or cash. Several payments split a bill, and cash shows the change. The table frees up once the bill is fully paid.
+
+Until the kitchen starts on a dish (status "In kitchen"), a waiter can still cancel it, e.g. a guest's QR mistake. After that, voiding needs a manager.
 
 Pricing rules: prices exclude GST; the discount applies before tax; tax is calculated per line at the dish's GST rate; the optional service charge applies to dine-in only and is not taxed (see Known gaps); the total rounds to the nearest rupee. Clients never send prices: the server reprices every line from the menu.
 
@@ -80,10 +85,10 @@ The demo logins are listed at the top of `apps/api/scripts/seed.ts`.
 | App | Who | Sign-in | Folder |
 | --- | --- | --- | --- |
 | Web (browser) | Owners, managers | Email on `/r/<restaurant-id>`. **No PIN sign-in in a browser.** | `apps/web` |
-| Desktop (Windows/Mac, Electron) | The outlet's billing counter | **The outlet's counter PIN only**, set by the owner under Outlets; no email sign-in | `apps/desktop` |
+| Desktop (Windows/Mac, Electron) | Day-to-day running of the outlet: the counter PIN opens **Counter, Floor and Live tables**; the kitchen PIN opens the Kitchen screen. The owner's other work (menu, staff, reports, settings) stays on the web | **The outlet's counter PIN or kitchen PIN only**, set by the owner under Outlets; no email sign-in | `apps/desktop` |
 | Mobile (Android/iOS, Expo) | Waiters | PIN only. The phone is linked to a restaurant and outlet once. | `apps/mobile` |
 
-The API enforces which app each PIN role can use: `/auth/pin-login` takes `device: "mobile" | "desktop"`. Waiter PINs work only on mobile. The desktop app accepts only an outlet's **counter PIN**: a cashier-role "counter" account per outlet (`users.counter_outlet_id`), set by the owner with `PUT /outlets/:id/counter-pin`. Counter accounts are not listed as staff and do not count toward the staff limit. A PIN used in the wrong app is rejected like a wrong PIN.
+The API enforces which app each PIN role can use: `/auth/pin-login` takes `device: "mobile" | "desktop"`. Waiter PINs work only on mobile. The desktop app accepts only an outlet's **counter PIN** (opens the Counter) or **kitchen PIN** (opens the Kitchen screen). Each is an account tied to the outlet, not a person: a cashier-role counter account (`users.counter_outlet_id`, set with `PUT /outlets/:id/counter-pin`) and a kitchen-role account (`users.kitchen_outlet_id`, `PUT /outlets/:id/kitchen-pin`). The two must differ. These accounts are not listed as staff and do not count toward the staff limit. A PIN used in the wrong app is rejected like a wrong PIN.
 
 ### Desktop app
 
@@ -140,6 +145,70 @@ The Super Admin console at `/<ADMIN_PATH>` has three sections: **Overview** (pla
   - **Guest QR menu:** logo and name.
 - **Desktop installer:** `pnpm --filter @ros/desktop dist:win` builds `apps/desktop/dist/Restro OS Setup <version>.exe`. Owners and managers download it from **Dashboard → Apps** through a signed link that expires after 10 minutes. The API serves the newest installer in that folder, or the file at `DESKTOP_INSTALLER_PATH`. Every restaurant gets the same installer, and the app takes on the restaurant's branding after sign-in. The installer's own icon is always Restro OS; a per-restaurant installer icon would need a separate build per restaurant.
 
+## Time-based menus and channel prices
+
+- **Serving hours per category** (Dashboard → Menu → **Hours**): all day, or from–to on chosen weekdays, in each outlet's own time zone. Windows can run past midnight (22:00–02:00).
+  - Outside the hours, the category is hidden from the guest QR menu and greyed out ("Not served now · 07:00–11:00") on the counter and in the waiter app.
+  - The API refuses those dishes in orders.
+  - Code: `menu_category_open()` in migration `011`.
+- **Channel prices** (dish editor): an optional takeaway and/or delivery price for a dish, or for each size. Dine-in always uses the normal price.
+  - The server prices every line for its order's type. Items added to a takeaway order later are also priced as takeaway.
+  - Order of precedence: channel price, then the outlet's price override, then the normal price.
+- Demo: Spice Garden's **Breakfast** (07:00–11:00) has Masala Dosa at ₹120, ₹130 for takeaway and ₹140 for delivery.
+
+## Dish photos and allergens
+
+- **Photos** (dish editor):
+  - The browser shrinks a photo to about 900 px JPEG before upload.
+  - The API checks the real file type (PNG/JPEG/WebP only, no SVG) and stores it up to 600 KB.
+  - Photos are served at `/public/menu-photos/<dish>?v=<version>`. The version changes on every upload, so the URL can be cached forever.
+  - Shown on the guest QR menu, the counter's picker, the waiter app and the menu editor.
+- **Allergens:** tree nuts, peanuts, dairy, gluten, egg, soy, shellfish, sesame, mustard.
+- **Diet tags:** Jain, vegan, chef's special, new.
+- **Spice level:** 0–3.
+- **Guest QR menu:** Jain and Vegan filters, plus "Allergies?", which hides dishes that contain the chosen allergens. Guests are reminded to tell their waiter about serious allergies.
+- **Staff apps:** show "Contains …" under each dish.
+- Code: migration `012`, `apps/api/src/lib/images.ts` (shared with logo uploads). Test: `apps/api/test/photos.test.ts`.
+
+## Upsell suggestions ("goes well with")
+
+- **Owner / manager (Menu tab):**
+  - Each dish has "Goes well with", up to 6 dishes, in order.
+  - Each category has "Suggestions", which apply to every dish in it (e.g. a drink with every main course).
+- **What is shown:** the dish's own list first, then its category's. Up to 4, never the dish itself. Sold-out, hidden and not-served-now dishes and anything already on the order are skipped.
+- **Where:**
+  - Guest QR menu: a "Goes well with …" strip after adding a dish, and "Add something to go with it?" in the cart.
+  - Counter: "Suggest to the guest" chips under the new items.
+  - Waiter app: "Suggest to the table" chips under the new items.
+  - Dishes with sizes or add-ons open the options sheet first.
+- **Tracking:** a line added from a suggestion is saved with `upsell_of` (the dish that suggested it). Reports has an **Upsells** card showing sales, quantity, orders, share of food sales and the top pairs, counting paid orders only.
+- **Demo data:**
+  - Butter Chicken / Paneer Butter Masala → naans
+  - Dal Makhani → Tandoori Roti, Butter Naan
+  - Biryanis → Masala Chaas, Gulab Jamun
+  - Main Course → Masala Chaas, Fresh Lime Soda
+- Code: migration `013`, `PUT /menu/items/:id/suggestions`, `PUT /menu/categories/:id/suggestions`. Test: `apps/api/test/upsell.test.ts`.
+
+## Combos and set meals
+
+- **What a combo is:** a dish with one price that covers choice groups, e.g. Veg Thali ₹299 = Curry (pick 1) + Breads (pick 2) + Gulab Jamun.
+  - Each group has a name, "pick at least / at most", and its dishes.
+  - A dish can carry an extra charge (+₹40 for Paneer Butter Masala).
+  - A group with one dish and "pick 1" is a fixed part: always included, nothing to choose.
+- **Setting one up (Menu tab → dish editor → "Combo / set meal"):** add groups and search dishes into them. Clearing all groups makes it a normal dish again.
+- **Rules (checked by the API):**
+  - A combo has no sizes.
+  - No combos inside combos.
+  - Dishes with sizes can't go in a combo, so the kitchen always knows what to make.
+  - A dish inside a combo can't get sizes.
+- **Ordering (guest QR, counter, waiter app):** tapping a combo opens its choices. Sold-out dishes are greyed out, and Add stays off until every group is filled.
+- **Pricing:** done on the server: combo price (dine-in, takeaway or delivery) + extra charges. GST uses the combo's own rate.
+  - The line is non-veg if any dish picked in it is non-veg.
+- **Stock:** a combo shows as sold out when a group can't be filled from what's in stock. A dish inside a combo is offered even outside its own category's serving hours.
+- **Kitchen and bills:** the picks are saved on the order line (`order_items.combo`) and shown on the ticket, the bill and the guest's order. The whole combo goes to the combo's own kitchen station.
+- **Demo data:** a "Combos" category with Veg Thali (₹299) and Biryani Meal (₹329: biryani + Masala Chaas or Cold Coffee +₹30).
+- Code: migration `014`, `PUT /menu/items/:id/combo`. Test: `apps/api/test/combos.test.ts`.
+
 ## IDs
 
 | What | Format | Example |
@@ -162,14 +231,20 @@ The Super Admin console at `/<ADMIN_PATH>` has three sections: **Overview** (pla
 2. The file downloads as `Restro OS Setup - BLR-IND [K7PQ-X9MA].exe`. The installer saves its own file name (`apps/desktop/installer.nsh`).
 3. On first launch the app reads the code from that name and exchanges it at `POST /devices/activate` for a device token. The token is stored encrypted with the OS keychain (Electron `safeStorage`). If the file was renamed, the app shows a setup screen and asks for the code; the dashboard shows it after download.
 4. From then on the app opens straight to that restaurant with the outlet fixed:
-   - Sign-in needs the device token and the counter PIN of that same outlet. Another outlet's counter PIN, staff PINs and email sign-in are all refused.
+   - Sign-in needs the device token and the counter or kitchen PIN of that same outlet. Another outlet's PINs, staff PINs and email sign-in are all refused.
 5. The **Computers** list (Apps tab) shows each computer's status and when it was last used. **Remove** signs it out at once and turns it back into a setup screen.
 
 To try auto-setup without installing: `RESTRO_SETUP_CODE=<code> pnpm --filter @ros/desktop dev`.
 
-## Kitchen display (off for now)
+## Kitchen screen (optional per outlet)
 
-The Kitchen display is switched off in every plan (migration 008). That hides the Kitchen screen and link and removes the kitchen role from staff creation. Waiters and the counter mark dishes **Served** directly. The code is still there: switch **Kitchen display** back on per plan or per restaurant in the Super Admin console.
+Many restaurants have no screen in the kitchen, so it's a switch per outlet:
+
+- **Dashboard → Outlets → Kitchen screen.** The owner turns it on per outlet, then sets that outlet's **kitchen PIN**. The switch appears only when the plan includes **Kitchen display**. That feature is off in the standard plans (migration 008); turn it on per plan or per restaurant in the Super Admin console.
+- **Kitchen screen on:** a kitchen computer runs the same desktop installer. Typing the kitchen PIN opens the Kitchen screen; the counter PIN on the same kind of computer opens the Counter. Cooks tap Cooking and Ready, or **Bump** a whole ticket. Floor staff can mark a dish **Served** only once it is Ready (**Serve all ready** does the whole table).
+- **Off:** orders still go to the kitchen as KOTs. Waiters and the counter mark dishes **Served**, one at a time or with **All served**. The kitchen PIN stops working, and the API refuses the Cooking and Ready steps.
+
+Demo data: Spice Garden Indiranagar has the kitchen screen on with kitchen PIN **7777**; Koramangala has it off.
 
 ## Waiter-only ordering
 
@@ -183,7 +258,7 @@ The **QR table menu** switch, by contrast, hides the QR page entirely.
 
 | Who | Where |
 | --- | --- |
-| Restaurant owners and managers | `/r/<Restaurant ID>`, e.g. `/r/SG883456`. In a browser it shows email sign-in only; inside the desktop app it shows only the outlet's counter PIN. `/login` asks for the Restaurant ID and forwards there; a device remembers its restaurant. |
+| Restaurant owners and managers | `/r/<Restaurant ID>`, e.g. `/r/SG883456`. In a browser it shows email sign-in only; inside the desktop app it asks only for the outlet's counter or kitchen PIN. `/login` asks for the Restaurant ID and forwards there; a device remembers its restaurant. |
 | Waiters | The phone app: Waiter ID + PIN. |
 | Platform Super Admin | `/<ADMIN_PATH>`, a secret segment set in `apps/web/.env.local` (server-only). Nothing in the app links to it. `/admin` and the internal `/sa` route return 404. If `ADMIN_PATH` is unset, the console can't be reached at all. |
 
@@ -193,7 +268,7 @@ The API enforces the same split. `/auth/login` signs in only users of the named 
 pnpm test
 ```
 
-The tests check tenant isolation in the database and through the API: cross-tenant reads and writes, Super Admin-only routes, manager limits, PIN sessions locked to one outlet, and suspension blocking sign-in. They also check the order flow: server-side pricing, GST and service charge, KOT routing by station, QR approval, split payments, and void permissions.
+The tests check tenant isolation in the database and through the API: cross-tenant reads and writes, Super Admin-only routes, manager limits, PIN sessions locked to one outlet, and suspension blocking sign-in. They also check the order flow: server-side pricing, GST and service charge, KOT routing by station, guest QR orders going straight to the kitchen, the kitchen screen and kitchen PIN, split payments, and void permissions.
 
 ## How tenant isolation works
 

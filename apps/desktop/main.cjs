@@ -165,6 +165,20 @@ function createWindow() {
     }
   });
 
+  // F5 reloads, as in a browser.
+  win.webContents.on("before-input-event", (event, input) => {
+    if (input.type === "keyDown" && input.key === "F5" && !input.control && !input.alt) {
+      event.preventDefault();
+      win.webContents.reload();
+    }
+  });
+
+  // Mouse back / forward side buttons (Windows).
+  win.on("app-command", (_e, cmd) => {
+    if (cmd === "browser-backward") goBack();
+    if (cmd === "browser-forward") goForward();
+  });
+
   // No connection: a friendly page that retries.
   win.webContents.on("did-fail-load", (_e, code, _desc, url, isMainFrame) => {
     if (!isMainFrame || code === -3 /* aborted */) return;
@@ -202,6 +216,16 @@ function createWindow() {
   }
 
   startPage();
+}
+
+// Back / forward (no browser toolbar here): header buttons in the web app, Alt+←/→, mouse side buttons.
+function goBack() {
+  const h = win?.webContents.navigationHistory;
+  if (h?.canGoBack()) h.goBack();
+}
+function goForward() {
+  const h = win?.webContents.navigationHistory;
+  if (h?.canGoForward()) h.goForward();
 }
 
 // IPC: only Restro OS pages get the device; only the local setup page may register the computer.
@@ -260,7 +284,18 @@ app.whenReady().then(async () => {
   Menu.setApplicationMenu(
     Menu.buildFromTemplate([
       ...(process.platform === "darwin" ? [{ role: "appMenu" }] : []),
-      { label: "View", submenu: [{ role: "reload" }, { role: "togglefullscreen" }, { type: "separator" }, { role: "resetZoom" }, { role: "zoomIn" }, { role: "zoomOut" }] },
+      {
+        label: "View",
+        submenu: [
+          { label: "Back", accelerator: "Alt+Left", click: goBack },
+          { label: "Forward", accelerator: "Alt+Right", click: goForward },
+          { role: "reload" },
+          { type: "separator" },
+          { role: "togglefullscreen" },
+          { type: "separator" },
+          { role: "resetZoom" }, { role: "zoomIn" }, { role: "zoomOut" },
+        ],
+      },
       { role: "editMenu" },
     ]),
   );

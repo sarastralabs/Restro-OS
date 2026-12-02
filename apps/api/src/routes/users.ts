@@ -21,12 +21,12 @@ usersRouter.get("/", requirePermission("users.view"), async (req, res) => {
   const auth = req.auth!;
   const users = await withContext(auth.db, async (tx) => {
     if (auth.role === "owner") {
-      return (await tx.query(`select ${USER_COLUMNS} from users u where u.counter_outlet_id is null order by u.role, u.name`)).rows;
+      return (await tx.query(`select ${USER_COLUMNS} from users u where u.counter_outlet_id is null and kitchen_outlet_id is null order by u.role, u.name`)).rows;
     }
     // Managers see themselves and anyone assigned to one of their outlets.
     return (await tx.query(
       `select ${USER_COLUMNS} from users u
-        where u.counter_outlet_id is null and (u.id = $1 or exists (select 1 from user_outlets uo where uo.user_id = u.id and uo.outlet_id = any($2::uuid[])))
+        where u.counter_outlet_id is null and kitchen_outlet_id is null and (u.id = $1 or exists (select 1 from user_outlets uo where uo.user_id = u.id and uo.outlet_id = any($2::uuid[])))
         order by u.role, u.name`,
       [auth.id, auth.outletIds],
     )).rows;
@@ -94,7 +94,7 @@ usersRouter.post("/", requirePermission("users.manage"), async (req, res) => {
   const passwordHash = input.password ? await hashPassword(input.password) : null;
 
   const user = await withContext(auth.db, async (tx) => {
-    await checkLimit(tx, auth.entitlements, "max_staff", auth.tenantId!, "select count(*) as n from users where is_active and counter_outlet_id is null", []);
+    await checkLimit(tx, auth.entitlements, "max_staff", auth.tenantId!, "select count(*) as n from users where is_active and counter_outlet_id is null and kitchen_outlet_id is null", []);
     // Waiters get a Waiter ID for the phone app: restaurant no + outlet no + 3-digit serial.
     const staffCode = input.role === "waiter" ? await nextWaiterCode(tx, outletIds[0]) : null;
     const created = (await tx.query(
@@ -138,7 +138,7 @@ usersRouter.patch("/:id", requirePermission("users.manage"), async (req, res) =>
       throw forbidden("This person does not work at your outlets");
     }
     if (input.isActive === true && !target.is_active) {
-      await checkLimit(tx, auth.entitlements, "max_staff", auth.tenantId!, "select count(*) as n from users where is_active and counter_outlet_id is null", []);
+      await checkLimit(tx, auth.entitlements, "max_staff", auth.tenantId!, "select count(*) as n from users where is_active and counter_outlet_id is null and kitchen_outlet_id is null", []);
     }
 
     await tx.query(
@@ -168,7 +168,7 @@ usersRouter.patch("/:id", requirePermission("users.manage"), async (req, res) =>
         await tx.query("update users set staff_code = $2 where id = $1", [id, await nextWaiterCode(tx, now.outlet_ids[0])]);
       }
     } else if (now.staff_code) {
-      await tx.query("update users set staff_code = null where id = $1 and counter_outlet_id is null", [id]);
+      await tx.query("update users set staff_code = null where id = $1 and counter_outlet_id is null and kitchen_outlet_id is null", [id]);
     }
     const { password: _p, pin: _pin, ...logged } = input;
     await audit(tx, req, {

@@ -71,7 +71,22 @@ reportsRouter.get("/summary", async (req, res) => {
         where ${scope} and oi.status = 'void' and oi.kot_id is not null order by oi.updated_at desc limit 20`,
       params,
     )).rows;
-    return { totals, byPayment, byType, topItems, byHour, byOutlet, voids };
+    // Upsells: lines added from a "goes well with" suggestion, on paid orders.
+    const upsell = (await tx.query(
+      `select count(*)::int as lines, coalesce(sum(oi.qty), 0)::int as qty, coalesce(sum(oi.qty * oi.unit_price), 0) as sales,
+              count(distinct o.id)::int as orders
+         from order_items oi join orders o on o.id = oi.order_id
+        where ${scope} and o.status = 'paid' and oi.status <> 'void' and oi.upsell_of is not null`,
+      params,
+    )).rows[0];
+    const topUpsells = (await tx.query(
+      `select oi.name, src.name as suggested_with, sum(oi.qty)::int as qty, sum(oi.qty * oi.unit_price) as sales
+         from order_items oi join orders o on o.id = oi.order_id left join menu_items src on src.id = oi.upsell_of
+        where ${scope} and o.status = 'paid' and oi.status <> 'void' and oi.upsell_of is not null
+        group by oi.name, src.name order by qty desc limit 10`,
+      params,
+    )).rows;
+    return { totals, byPayment, byType, topItems, byHour, byOutlet, voids, upsell: { ...upsell, top: topUpsells } };
   });
   res.json(data);
 });

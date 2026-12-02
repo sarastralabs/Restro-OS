@@ -73,7 +73,8 @@ export const PIN_DEVICES = ["mobile", "desktop"] as const;
 export type PinDevice = (typeof PIN_DEVICES)[number];
 export const PIN_ROLES_BY_DEVICE: Record<PinDevice, readonly Role[]> = {
   mobile: ["waiter"],
-  desktop: ["cashier"],
+  // The outlet's counter PIN opens the Counter; its kitchen PIN (when the outlet has a kitchen screen) the Kitchen screen.
+  desktop: ["cashier", "kitchen"],
 };
 
 /** Where each role lands after sign-in on the web app. */
@@ -131,6 +132,51 @@ export const PRODUCT_BRAND = { displayName: "Restro OS", primaryColor: "#ea580c"
 // Orders -------------------------------------------------------------------------------
 
 export type OrderType = "dine_in" | "takeaway" | "delivery";
+
+/** Channels that can have their own price. Dine-in always uses the dish's normal price. */
+export const PRICE_CHANNELS = ["takeaway", "delivery"] as const;
+export type PriceChannel = (typeof PRICE_CHANNELS)[number];
+export type ChannelPrices = Partial<Record<PriceChannel, number>>;
+export const CHANNEL_LABELS: Record<OrderType, string> = { dine_in: "Dine-in", takeaway: "Takeaway", delivery: "Delivery" };
+
+/** Price for an order type: the channel's own price if set, else the normal price. */
+export function priceForChannel(normal: number | string, channelPrices: ChannelPrices | null | undefined, channel: OrderType): number {
+  const special = channel === "dine_in" ? undefined : channelPrices?.[channel];
+  return special !== undefined && special !== null ? Number(special) : Number(normal);
+}
+
+/** Allergens a dish can contain (shown to guests; they can hide dishes with them). */
+export const ALLERGENS = [
+  { key: "nuts", label: "Tree nuts" },
+  { key: "peanuts", label: "Peanuts" },
+  { key: "dairy", label: "Dairy" },
+  { key: "gluten", label: "Gluten" },
+  { key: "egg", label: "Egg" },
+  { key: "soy", label: "Soy" },
+  { key: "shellfish", label: "Shellfish" },
+  { key: "sesame", label: "Sesame" },
+  { key: "mustard", label: "Mustard" },
+] as const;
+export type Allergen = (typeof ALLERGENS)[number]["key"];
+export const ALLERGEN_KEYS = ALLERGENS.map((a) => a.key) as Allergen[];
+
+export const DIET_TAGS = [
+  { key: "jain", label: "Jain" },
+  { key: "vegan", label: "Vegan" },
+  { key: "chefs_special", label: "Chef's special" },
+  { key: "new", label: "New" },
+] as const;
+export type DietTag = (typeof DIET_TAGS)[number]["key"];
+export const DIET_TAG_KEYS = DIET_TAGS.map((t) => t.key) as DietTag[];
+
+export const allergenLabel = (k: string) => ALLERGENS.find((a) => a.key === k)?.label ?? k;
+export const dietTagLabel = (k: string) => DIET_TAGS.find((t) => t.key === k)?.label ?? k;
+export const SPICE_LABELS = ["Not spicy", "Mild", "Medium", "Hot"] as const;
+
+export const WEEKDAYS = [
+  { n: 1, short: "Mon" }, { n: 2, short: "Tue" }, { n: 3, short: "Wed" }, { n: 4, short: "Thu" },
+  { n: 5, short: "Fri" }, { n: 6, short: "Sat" }, { n: 7, short: "Sun" },
+] as const;
 export type OrderStatus = "open" | "billed" | "paid" | "cancelled";
 export type ItemStatus = "pending" | "new" | "preparing" | "ready" | "served" | "void";
 export type PaymentMethod = "cash" | "upi" | "card" | "online";
@@ -142,7 +188,13 @@ export interface OrderLineInput {
   addonIds?: string[];
   qty: number;
   notes?: string;
+  /** Added from a "goes well with" suggestion for this dish (for the upsell report). */
+  upsellOf?: string;
+  /** For a combo: the dishes picked in each choice group. */
+  combo?: ComboChoice[];
 }
+
+export interface ComboChoice { groupId: string; itemIds: string[] }
 
 /** Realtime event pushed to staff screens (rooms per outlet) and guests (rooms per table). */
 export interface LiveEvent {

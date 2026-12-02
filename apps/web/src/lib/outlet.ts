@@ -10,7 +10,7 @@ export interface OutletInfo {
   city: string | null;
   is_active: boolean;
   service_charge_pct: string;
-  qr_order_mode: "auto" | "approve";
+  kitchen_screen: boolean;
   address: string | null;
   gstin: string | null;
 }

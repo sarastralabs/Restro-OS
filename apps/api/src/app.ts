@@ -30,6 +30,8 @@ export function createApp() {
   app.use("/webhooks", webhooksRouter);
   // Logo uploads (base64) in the Super Admin console need a little more room than everything else.
   app.use("/admin", express.json({ limit: "512kb" }));
+  // Dish photo uploads (base64, already shrunk in the browser).
+  app.use("/menu/items", express.json({ limit: "900kb" }));
   app.use(express.json({ limit: "100kb" }));
 
   app.get("/health", async (_req, res) => {

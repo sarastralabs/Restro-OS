@@ -7,13 +7,17 @@ import { ROLE_LABELS, type Permission, type Role, type SessionUser } from "@ros/
 import { api, clearSession, getSession, homeFor, saveSession, signInPath } from "@/lib/api";
 import { applyBrandColors, logoSrc } from "@/lib/branding";
 import { setDesktopBranding } from "@/lib/desktop";
+import { DesktopNav } from "./DesktopNav";
 import { Badge, Button, Logo } from "./ui";
 
 const NAV: { href: string; label: string; show: (u: SessionUser) => boolean }[] = [
   { href: "/dashboard", label: "Dashboard", show: (u) => u.role === "owner" || u.role === "manager" },
+  // The desktop app (counter PIN) runs the outlet: Counter, Floor and Live tables. The web is for the owner's other work.
   { href: "/pos", label: "Counter", show: (u) => has(u, "billing.collect") },
-  { href: "/waiter", label: "Floor", show: (u) => has(u, "orders.take") && u.role !== "cashier" },
-  { href: "/kds", label: "Kitchen", show: (u) => has(u, "kds.view") },
+  { href: "/waiter", label: "Floor", show: (u) => has(u, "orders.take") },
+  // Owners and managers have it as the Dashboard's first tab; the counter (desktop app) gets it in the top bar.
+  { href: "/live", label: "Live tables", show: (u) => u.role === "cashier" },
+  { href: "/kds", label: "Kitchen", show: (u) => has(u, "kds.view") && u.role !== "cashier" },
 ];
 const has = (u: SessionUser, p: Permission) => u.permissions.includes(p);
 
@@ -71,6 +75,7 @@ export function AppShell({
       <header className="sticky top-0 z-20 border-b border-stone-200 bg-white/90 backdrop-blur print:hidden">
         <div className={`mx-auto flex items-center justify-between gap-3 px-4 py-2.5 sm:px-6 ${wide ? "" : "max-w-7xl"}`}>
           <div className="flex min-w-0 items-center gap-4">
+            <DesktopNav />
             <Logo name={brandName} logoUrl={logoSrc(user.branding)} />
             {user.tenantName && !brandName && <span className="hidden truncate text-sm text-stone-500 md:inline">/ {user.tenantName}</span>}
             {links.length > 1 && (
@@ -79,7 +84,7 @@ export function AppShell({
                   <Link
                     key={l.href}
                     href={l.href}
-                    className={`rounded-md px-3 py-1.5 text-sm font-medium ${pathname === l.href ? "bg-stone-900 text-white" : "text-stone-600 hover:bg-stone-100"}`}
+                    className={`whitespace-nowrap rounded-md px-3 py-1.5 text-sm font-medium ${pathname === l.href ? "bg-stone-900 text-white" : "text-stone-600 hover:bg-stone-100"}`}
                   >
                     {l.label}
                   </Link>

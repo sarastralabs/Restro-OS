@@ -153,6 +153,150 @@ async function seedCounterPin(tenantId: string, outletId: string, outletName: st
   await client.query("insert into user_outlets (tenant_id, user_id, outlet_id) values ($1, $2, $3)", [tenantId, rows[0].id, outletId]);
 }
 
+/**
+ * Kitchen screen demo: Spice Garden gets the "Kitchen display" feature, Indiranagar turns its kitchen screen on with
+ * kitchen PIN 7777 (Koramangala stays without one). Only the first time, so later changes are kept.
+ */
+async function seedKitchenScreen(tenantId: string, outletId: string, outletName: string, pin: string) {
+  const has = (await client.query("select 1 from users where kitchen_outlet_id = $1", [outletId])).rows[0];
+  if (has) return;
+  await client.query(
+    `update tenants set feature_overrides = feature_overrides || '{"kitchen_display": true}'::jsonb
+      where id = $1 and not feature_overrides ? 'kitchen_display'`,
+    [tenantId],
+  );
+  await client.query("update outlets set kitchen_screen = true where id = $1", [outletId]);
+  const { rows } = await client.query(
+    "insert into users (tenant_id, name, pin_lookup, role, kitchen_outlet_id) values ($1, $2, $3, 'kitchen', $4) returning id",
+    [tenantId, `${outletName} Kitchen`, pinLookup(tenantId, pin), outletId],
+  );
+  await client.query("insert into user_outlets (tenant_id, user_id, outlet_id) values ($1, $2, $3)", [tenantId, rows[0].id, outletId]);
+}
+
+/** Demo of time-based menus and channel prices: Breakfast 07:00–11:00, Masala Dosa dearer for takeaway/delivery. */
+async function seedBreakfast(tenantId: string) {
+  const has = (await client.query("select 1 from menu_categories where tenant_id = $1 and name = 'Breakfast'", [tenantId])).rows[0];
+  if (has) return;
+  const cat = (await client.query(
+    `insert into menu_categories (tenant_id, name, sort_order, available_from, available_to)
+     values ($1, 'Breakfast', -1, '07:00', '11:00') returning id`,
+    [tenantId],
+  )).rows[0].id;
+  const items: [string, number, string, object][] = [
+    ["Masala Dosa", 120, "Crispy dosa, potato masala, chutney, sambar", { takeaway: 130, delivery: 140 }],
+    ["Idli Vada", 90, "Two idlis, one vada, chutney, sambar", {}],
+    ["Filter Coffee", 40, "", { delivery: 50 }],
+  ];
+  for (const [i, [name, price, desc, cp]] of items.entries()) {
+    await client.query(
+      `insert into menu_items (tenant_id, category_id, name, description, price, food_type, station, sort_order, channel_prices)
+       values ($1, $2, $3, $4, $5, 'veg', 'kitchen', $6, $7)`,
+      [tenantId, cat, name, desc || null, price, i, JSON.stringify(cp)],
+    );
+  }
+}
+
+/** Two set meals in a "Combos" category. Skipped if the category exists, so owners' edits are kept. */
+async function seedCombos(tenantId: string) {
+  const has = (await client.query("select 1 from menu_categories where tenant_id = $1 and name = 'Combos'", [tenantId])).rows[0];
+  if (has) return;
+  const cat = (await client.query(
+    "insert into menu_categories (tenant_id, name, sort_order) values ($1, 'Combos', 0) returning id",
+    [tenantId],
+  )).rows[0].id;
+  const dish = async (name: string) =>
+    (await client.query("select id from menu_items where tenant_id = $1 and name = $2 limit 1", [tenantId, name])).rows[0]?.id as string | undefined;
+  type Group = [name: string, min: number, max: number, options: [dish: string, extra: number][]];
+  const combos: [name: string, price: number, foodType: string, desc: string, groups: Group[]][] = [
+    ["Veg Thali", 299, "veg", "One curry, two breads and a sweet", [
+      ["Curry", 1, 1, [["Dal Makhani", 0], ["Paneer Butter Masala", 40]]],
+      ["Breads", 2, 2, [["Butter Naan", 0], ["Garlic Naan", 10], ["Tandoori Roti", 0]]],
+      ["Sweet", 1, 1, [["Gulab Jamun", 0]]],
+    ]],
+    ["Biryani Meal", 329, "non_veg", "Biryani with a drink", [
+      ["Biryani", 1, 1, [["Chicken Biryani", 0], ["Veg Biryani", 0]]],
+      ["Drink", 1, 1, [["Masala Chaas", 0], ["Cold Coffee", 30]]],
+    ]],
+  ];
+  for (const [n, [name, price, foodType, desc, groups]] of combos.entries()) {
+    const combo = (await client.query(
+      `insert into menu_items (tenant_id, category_id, name, description, price, food_type, station, sort_order, is_combo)
+       values ($1, $2, $3, $4, $5, $6, 'kitchen', $7, true) returning id`,
+      [tenantId, cat, name, desc, price, foodType, n],
+    )).rows[0].id;
+    for (const [gi, [gname, min, max, options]] of groups.entries()) {
+      const group = (await client.query(
+        "insert into menu_combo_groups (tenant_id, combo_id, name, min_choose, max_choose, sort_order) values ($1,$2,$3,$4,$5,$6) returning id",
+        [tenantId, combo, gname, min, max, gi],
+      )).rows[0].id;
+      for (const [oi, [optName, extra]] of options.entries()) {
+        const id = await dish(optName);
+        if (id) await client.query(
+          "insert into menu_combo_options (tenant_id, group_id, item_id, extra_price, sort_order) values ($1,$2,$3,$4,$5)",
+          [tenantId, group, id, extra, oi],
+        );
+      }
+    }
+  }
+}
+
+/** Demo allergens, diet tags and spice levels. Only fills dishes that have none yet, so owners' edits are kept. */
+/** "Goes well with": breads with curries, a drink with every main course, dessert after biryani. Only when none are set. */
+async function seedUpsells(tenantId: string) {
+  const { rows } = await client.query("select count(*)::int as n from upsell_rules where tenant_id = $1", [tenantId]);
+  if (rows[0].n > 0) return;
+  const rules: [type: "item" | "category", source: string, suggest: string[]][] = [
+    ["item", "Butter Chicken", ["Butter Naan", "Garlic Naan"]],
+    ["item", "Paneer Butter Masala", ["Garlic Naan", "Butter Naan"]],
+    ["item", "Dal Makhani", ["Tandoori Roti", "Butter Naan"]],
+    ["item", "Chicken Biryani", ["Masala Chaas", "Gulab Jamun"]],
+    ["item", "Veg Biryani", ["Masala Chaas", "Gulab Jamun"]],
+    ["category", "Main Course", ["Masala Chaas", "Fresh Lime Soda"]],
+  ];
+  for (const [type, source, suggest] of rules) {
+    const src = (await client.query(
+      type === "item" ? "select id from menu_items where tenant_id = $1 and name = $2 limit 1" : "select id from menu_categories where tenant_id = $1 and name = $2 limit 1",
+      [tenantId, source],
+    )).rows[0];
+    if (!src) continue;
+    for (const [n, name] of suggest.entries()) {
+      await client.query(
+        `insert into upsell_rules (tenant_id, source_type, source_id, suggested_item_id, sort_order)
+         select $1, $2, $3, id, $5 from menu_items where tenant_id = $1 and name = $4 limit 1 on conflict do nothing`,
+        [tenantId, type, src.id, name, n],
+      );
+    }
+  }
+}
+
+async function seedDishTags(tenantId: string) {
+  const tags: Record<string, { allergens?: string[]; diet?: string[]; spice?: number }> = {
+    "Paneer Tikka": { allergens: ["dairy"], diet: ["chefs_special"], spice: 2 },
+    "Chicken 65": { spice: 3 },
+    "Veg Manchurian": { allergens: ["soy", "gluten"], spice: 2 },
+    "Butter Chicken": { allergens: ["dairy", "nuts"], spice: 1 },
+    "Paneer Butter Masala": { allergens: ["dairy", "nuts"], spice: 1 },
+    "Dal Makhani": { allergens: ["dairy"] },
+    "Chicken Biryani": { allergens: ["dairy"], spice: 2 },
+    "Veg Biryani": { allergens: ["nuts"], spice: 2 },
+    "Butter Naan": { allergens: ["gluten", "dairy"] },
+    "Garlic Naan": { allergens: ["gluten", "dairy"] },
+    "Tandoori Roti": { allergens: ["gluten"], diet: ["vegan", "jain"] },
+    "Masala Chaas": { allergens: ["dairy"], diet: ["jain"] },
+    "Cold Coffee": { allergens: ["dairy"] },
+    "Gulab Jamun": { allergens: ["dairy", "gluten"] },
+    "Kulfi": { allergens: ["dairy", "nuts"], diet: ["new"] },
+    "Idli Vada": { diet: ["vegan"] },
+  };
+  for (const [name, t] of Object.entries(tags)) {
+    await client.query(
+      `update menu_items set allergens = $3, diet_tags = $4, spice_level = $5
+        where tenant_id = $1 and name = $2 and allergens = '{}' and diet_tags = '{}' and spice_level = 0`,
+      [tenantId, name, t.allergens ?? [], t.diet ?? [], t.spice ?? 0],
+    );
+  }
+}
+
 try {
   await client.query("begin");
   await upsertUser({ tenantId: null, name: "Platform Admin", role: "super_admin", email: adminEmail, password: adminPassword });
@@ -169,6 +313,11 @@ try {
   await seedMenuAndTables(spice, [ind, kor]);
   await seedCounterPin(spice, ind, "Spice Garden Indiranagar", "5555");
   await seedCounterPin(spice, kor, "Spice Garden Koramangala", "6666");
+  await seedKitchenScreen(spice, ind, "Spice Garden Indiranagar", "7777");
+  await seedBreakfast(spice);
+  await seedDishTags(spice);
+  await seedUpsells(spice);
+  await seedCombos(spice);
 
   const urban = await upsertTenant("Urban Bites", "ub894210", "trial", 89);
   await upsertOutlet(urban, "Urban Bites Andheri", "MUM-AND", "Mumbai", 1);

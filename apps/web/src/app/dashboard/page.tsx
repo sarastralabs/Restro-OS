@@ -15,12 +15,16 @@ import { AppShell } from "@/components/AppShell";
 import { MenuTab } from "@/components/dashboard/MenuTab";
 import { PaymentsTab } from "@/components/dashboard/PaymentsTab";
 import { AppsTab } from "@/components/dashboard/AppsTab";
+import { LiveTab } from "@/components/dashboard/LiveTab";
 import { ReportsTab } from "@/components/dashboard/ReportsTab";
 import { TablesTab } from "@/components/dashboard/TablesTab";
 import { Badge, Button, Card, ErrorNote, Field, Input, Select, formatDate } from "@/components/ui";
 import { api } from "@/lib/api";
 
-interface Outlet { id: string; name: string; code: string; city: string | null; is_active: boolean; has_counter_pin?: boolean; outlet_no?: number; counter_code?: string | null }
+interface Outlet {
+  id: string; name: string; code: string; city: string | null; is_active: boolean; has_counter_pin?: boolean; outlet_no?: number; counter_code?: string | null;
+  kitchen_screen?: boolean; has_kitchen_pin?: boolean;
+}
 interface StaffRow {
   id: string; name: string; email: string | null; role: TenantRole; is_active: boolean;
   has_pin: boolean; outlet_ids: string[]; last_login_at: string | null; staff_code: string | null;
@@ -29,7 +33,7 @@ interface RoleRow { role: TenantRole; permissions: Permission[]; customised: boo
 interface LogRow { id: number; action: string; entity: string | null; actor_name: string | null; actor_role: string | null; created_at: string; meta: object }
 
 const TENANT_ROLE_LIST = [...TENANT_ROLES];
-type Tab = "reports" | "menu" | "tables" | "payments" | "apps" | "outlets" | "staff" | "roles" | "activity";
+type Tab = "live" | "reports" | "menu" | "tables" | "payments" | "apps" | "outlets" | "staff" | "roles" | "activity";
 
 export default function DashboardPage() {
   return <AppShell roles={TENANT_ROLE_LIST}>{(user) => <Dashboard user={user} />}</AppShell>;
@@ -39,6 +43,7 @@ function Dashboard({ user }: { user: SessionUser }) {
   const can = (p: Permission) => user.permissions.includes(p);
   const feature = (f: FeatureKey) => !!user.entitlements?.features[f];
   const tabs: { id: Tab; label: string; show: boolean }[] = [
+    { id: "live", label: "Live tables", show: can("orders.take") },
     { id: "reports", label: "Reports", show: can("reports.view") },
     { id: "menu", label: "Menu", show: can("menu.view") },
     { id: "tables", label: feature("qr_ordering") ? "Tables & QR" : "Tables", show: can("tables.manage") },
@@ -73,12 +78,13 @@ function Dashboard({ user }: { user: SessionUser }) {
           </button>
         ))}
       </nav>
+      {tab === "live" && <LiveTab />}
       {tab === "reports" && <ReportsTab />}
       {tab === "menu" && <MenuTab canManage={can("menu.manage")} />}
       {tab === "tables" && <TablesTab canManageOutlet={can("outlets.manage")} qrEnabled={feature("qr_ordering")} />}
       {tab === "apps" && <AppsTab user={user} />}
       {tab === "payments" && <PaymentsTab />}
-      {tab === "outlets" && <OutletsTab canManage={can("outlets.manage")} />}
+      {tab === "outlets" && <OutletsTab canManage={can("outlets.manage")} kitchenAllowed={feature("kitchen_display")} />}
       {tab === "staff" && <StaffTab user={user} />}
       {tab === "roles" && <RolesTab />}
       {tab === "activity" && <ActivityTab />}
@@ -113,7 +119,7 @@ function useLoad<T>(path: string) {
 }
 
 // Outlets ---------------------------------------------------------------------------
-function OutletsTab({ canManage }: { canManage: boolean }) {
+function OutletsTab({ canManage, kitchenAllowed }: { canManage: boolean; kitchenAllowed: boolean }) {
   const { data, error, setError, reload } = useLoad<{ outlets: Outlet[] }>("/outlets");
   const [adding, setAdding] = useState(false);
 
@@ -123,6 +129,16 @@ function OutletsTab({ canManage }: { canManage: boolean }) {
     try {
       await api("/outlets", { method: "POST", body: { name: f.name, code: f.code, city: f.city || undefined, phone: f.phone || undefined } });
       setAdding(false);
+      setError(null);
+      reload();
+    } catch (err) {
+      setError((err as Error).message);
+    }
+  }
+
+  async function setKitchenScreen(o: Outlet, on: boolean) {
+    try {
+      await api(`/outlets/${o.id}`, { method: "PATCH", body: { kitchenScreen: on } });
       setError(null);
       reload();
     } catch (err) {
@@ -172,7 +188,22 @@ function OutletsTab({ canManage }: { canManage: boolean }) {
               <span className="rounded bg-stone-100 px-2 py-0.5 font-mono text-xs">{o.code}</span>
               {canManage && <Button variant="ghost" onClick={() => toggle(o)}>{o.is_active ? "Deactivate" : "Activate"}</Button>}
             </div>
-            {canManage && <CounterPin outlet={o} onSaved={reload} />}
+            {canManage && <OutletPin kind="counter" outlet={o} onSaved={reload} />}
+            {canManage && kitchenAllowed && (
+              <div className="mt-4 border-t border-stone-100 pt-3">
+                <label className="flex items-start justify-between gap-3 text-sm">
+                  <span>
+                    <span className="block font-medium">Kitchen screen</span>
+                    <span className="block text-xs text-stone-500">
+                      {o.kitchen_screen ? "Cooks mark dishes Cooking and Ready on the kitchen screen; waiters mark Served." : "Off: orders go to the kitchen and waiters mark dishes Served."}
+                    </span>
+                  </span>
+                  <input type="checkbox" className="mt-1 h-4 w-4 accent-brand-600" checked={!!o.kitchen_screen}
+                    onChange={(e) => setKitchenScreen(o, e.target.checked)} aria-label={`Kitchen screen at ${o.name}`} />
+                </label>
+                {o.kitchen_screen && <OutletPin kind="kitchen" outlet={o} onSaved={reload} />}
+              </div>
+            )}
           </Card>
         ))}
       </div>
@@ -181,7 +212,9 @@ function OutletsTab({ canManage }: { canManage: boolean }) {
 }
 
 /** The PIN that signs in this outlet's desktop counter app. */
-function CounterPin({ outlet, onSaved }: { outlet: Outlet; onSaved: () => void }) {
+/** The outlet's counter PIN (opens the Counter in the desktop app) or kitchen PIN (opens the Kitchen screen). */
+function OutletPin({ kind, outlet, onSaved }: { kind: "counter" | "kitchen"; outlet: Outlet; onSaved: () => void }) {
+  const isSet = kind === "counter" ? outlet.has_counter_pin : outlet.has_kitchen_pin;
   const [editing, setEditing] = useState(false);
   const [pin, setPin] = useState("");
   const [error, setError] = useState<string | null>(null);
@@ -191,7 +224,7 @@ function CounterPin({ outlet, onSaved }: { outlet: Outlet; onSaved: () => void }
     e.preventDefault();
     setError(null);
     try {
-      await api(`/outlets/${outlet.id}/counter-pin`, { method: "PUT", body: { pin } });
+      await api(`/outlets/${outlet.id}/${kind}-pin`, { method: "PUT", body: { pin } });
       setEditing(false);
       setPin("");
       setSaved(true);
@@ -203,16 +236,20 @@ function CounterPin({ outlet, onSaved }: { outlet: Outlet; onSaved: () => void }
   }
 
   return (
-    <div className="mt-4 border-t border-stone-100 pt-3">
+    <div className={kind === "counter" ? "mt-4 border-t border-stone-100 pt-3" : "mt-3"}>
       <div className="flex items-center justify-between gap-2 text-sm">
         <div>
-          <div className="font-medium">Counter PIN</div>
-          <div className="text-xs text-stone-500">Signs in the desktop app at this outlet{outlet.counter_code ? <> · Counter ID <span className="font-mono">{outlet.counter_code}</span></> : null}</div>
+          <div className="font-medium">{kind === "counter" ? "Counter PIN" : "Kitchen PIN"}</div>
+          <div className="text-xs text-stone-500">
+            {kind === "counter"
+              ? <>Opens the Counter in the desktop app{outlet.counter_code ? <> · Counter ID <span className="font-mono">{outlet.counter_code}</span></> : null}</>
+              : "Opens the Kitchen screen in the desktop app (same installer)"}
+          </div>
         </div>
         {!editing && (
           <div className="flex items-center gap-2">
-            {saved ? <Badge tone="green">Saved</Badge> : outlet.has_counter_pin ? <Badge tone="green">Set</Badge> : <Badge tone="amber">Not set</Badge>}
-            <Button variant="secondary" onClick={() => setEditing(true)}>{outlet.has_counter_pin ? "Change" : "Set PIN"}</Button>
+            {saved ? <Badge tone="green">Saved</Badge> : isSet ? <Badge tone="green">Set</Badge> : <Badge tone="amber">Not set</Badge>}
+            <Button variant="secondary" onClick={() => setEditing(true)}>{isSet ? "Change" : "Set PIN"}</Button>
           </div>
         )}
       </div>
@@ -228,7 +265,7 @@ function CounterPin({ outlet, onSaved }: { outlet: Outlet; onSaved: () => void }
             placeholder="4–6 digits"
             value={pin}
             onChange={(e) => setPin(e.target.value.replace(/\D/g, ""))}
-            aria-label={`Counter PIN for ${outlet.name}`}
+            aria-label={`${kind === "counter" ? "Counter" : "Kitchen"} PIN for ${outlet.name}`}
           />
           <Button type="submit">Save</Button>
           <Button type="button" variant="ghost" onClick={() => { setEditing(false); setPin(""); setError(null); }}>Cancel</Button>

@@ -10,7 +10,7 @@ import { api } from "@/lib/api";
 import { beep, useLive } from "@/lib/live";
 import { useOutlet } from "@/lib/outlet";
 
-interface TicketItem { id: string; name: string; variant: string | null; addons: { name: string }[]; qty: number; notes: string | null; status: "new" | "preparing" | "ready"; food_type: string }
+interface TicketItem { id: string; name: string; variant: string | null; addons: { name: string }[]; combo?: { name: string }[]; qty: number; notes: string | null; status: "new" | "preparing" | "ready"; food_type: string }
 interface Ticket {
   id: string; kot_no: number; station: string; created_at: string; order_id: string; order_no: number;
   type: string; order_notes: string | null; table_name: string | null; created_by_name: string | null; items: TicketItem[];
@@ -87,7 +87,7 @@ function Kds({ user: _user }: { user: SessionUser }) {
             </button>
           ))}
         </div>
-        <span className="ml-auto text-sm text-stone-500">{tickets.length} cooking · {ready.length} ready</span>
+        <span className="ml-auto text-sm text-stone-500">{tickets.length} open ticket{tickets.length === 1 ? "" : "s"} · {ready.length} waiting for pickup</span>
       </div>
       <ErrorNote message={error} />
 
@@ -112,6 +112,7 @@ function Kds({ user: _user }: { user: SessionUser }) {
                       <span className={i.status === "ready" ? "text-stone-400 line-through" : ""}>
                         <span className="text-base font-semibold">{i.qty} × {i.name}</span>
                         {i.variant && <span className="text-stone-500"> ({i.variant})</span>}
+                        {i.combo?.map((p, n) => <span key={n} className="block text-sm text-stone-700">· {p.name}</span>)}
                         {i.addons.length > 0 && <span className="block text-sm text-stone-600">+ {i.addons.map((a) => a.name).join(", ")}</span>}
                         {i.notes && <span className="block text-sm font-medium text-red-700">⚑ {i.notes}</span>}
                       </span>

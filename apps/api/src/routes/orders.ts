@@ -4,6 +4,7 @@ import { z } from "zod";
 import { withContext, type Tx } from "../db.ts";
 import { assertOutlet, can, requireAuth, requirePermission, requireTenantUser, type AuthContext } from "../lib/auth.ts";
 import { audit } from "../lib/audit.ts";
+import { assertOrderDayOpen } from "../lib/dayclose.ts";
 import { badRequest, conflict, forbidden, notFound } from "../lib/http.ts";
 import {
   billOrder, getOrderDetail, hasPendingOnlinePayment, insertLines, nextCounter, priceLines, recalcOrder, round2, sendToKitchen,
@@ -25,6 +26,8 @@ async function lockOrder(tx: Tx, auth: AuthContext, id: string) {
   const order = (await tx.query("select * from orders where id = $1 for update", [id])).rows[0];
   if (!order) throw notFound("Order not found");
   assertOutlet(auth, order.outlet_id);
+  // Every change to an order goes through here, so a closed business day takes no new bills, items or payments.
+  await assertOrderDayOpen(tx, id);
   return order;
 }
 

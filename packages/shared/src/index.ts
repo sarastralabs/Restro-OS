@@ -36,6 +36,9 @@ export const PERMISSIONS = [
   "reports.view",
   "audit.view",
   "settings.manage",
+  "cash.manage",
+  "day.close",
+  "day.reopen",
 ] as const;
 export type Permission = (typeof PERMISSIONS)[number];
 
@@ -58,8 +61,10 @@ export const ROLE_DEFAULT_PERMISSIONS: Record<Role, readonly Permission[]> = {
     "kds.view",
     "reports.view",
     "audit.view",
+    "cash.manage",
+    "day.close",
   ],
-  cashier: ["outlets.view", "menu.view", "orders.take", "billing.collect", "kds.view"],
+  cashier: ["outlets.view", "menu.view", "orders.take", "billing.collect", "kds.view", "cash.manage", "day.close"],
   waiter: ["outlets.view", "menu.view", "orders.take"],
   kitchen: ["outlets.view", "menu.view", "kds.view"],
 };
@@ -97,6 +102,7 @@ export const FEATURES = [
   { key: "desktop_app", label: "Desktop app", description: "Counter and kitchen app for Windows/Mac (PIN sign-in)" },
   { key: "reports", label: "Reports", description: "Sales, tax, top dishes and payment reports" },
   { key: "custom_branding", label: "Custom branding", description: "Restaurant's own logo, name and colour after sign-in" },
+  { key: "day_close", label: "Day close", description: "Cash count, shift handover, cash-in/out entries and a locked business day with a day-end report" },
 ] as const;
 export type FeatureKey = (typeof FEATURES)[number]["key"];
 export const FEATURE_KEYS = FEATURES.map((f) => f.key) as FeatureKey[];

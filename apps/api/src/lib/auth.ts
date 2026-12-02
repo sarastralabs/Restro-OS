@@ -73,6 +73,9 @@ export async function loadSessionUser(tx: Tx, userId: string): Promise<SessionUs
 const PERMISSION_FEATURE: Partial<Record<Permission, FeatureKey>> = {
   "reports.view": "reports",
   "kds.view": "kitchen_display",
+  "cash.manage": "day_close",
+  "day.close": "day_close",
+  "day.reopen": "day_close",
 };
 
 export async function requireAuth(req: Request, _res: Response, next: NextFunction) {

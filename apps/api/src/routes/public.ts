@@ -2,6 +2,7 @@
 // one table, so a guest can only see the menu and the running order of the table they sit at.
 import { Router, type Request } from "express";
 import rateLimit from "express-rate-limit";
+import { assertOrderDayOpen } from "../lib/dayclose.ts";
 import { z } from "zod";
 import { withContext, withoutContext } from "../db.ts";
 import { HttpError, badRequest, notFound, conflict } from "../lib/http.ts";
@@ -98,6 +99,7 @@ publicRouter.post("/t/:token/orders", writeLimiter, async (req, res) => {
     const lines = await priceLines(tx, t.outletId, input.items);
     let order = (await tx.query("select * from orders where table_id = $1 and status in ('open', 'billed') for update", [t.tableId])).rows[0];
     if (order?.status === "billed") throw conflict("Your bill has been printed. Please ask the staff to add more items.");
+    if (order) await assertOrderDayOpen(tx, order.id);
     if (!order) {
       const { value, day } = await nextCounter(tx, t.outletId, "order");
       order = (await tx.query(
@@ -134,6 +136,7 @@ publicRouter.post("/t/:token/pay", writeLimiter, async (req, res) => {
     if (!creds) throw conflict("Online payment is not available here. Please pay at the counter.");
     const order = (await tx.query("select * from orders where table_id = $1 and status in ('open', 'billed') for update", [t.tableId])).rows[0];
     if (!order) throw notFound("There is no running bill for this table");
+    await assertOrderDayOpen(tx, order.id);
     if (order.status === "open") await billOrder(tx, order);
     const fresh = (await tx.query("select total, paid_total, invoice_no, order_no from orders where id = $1", [order.id])).rows[0];
     const due = round2(Number(fresh.total) - Number(fresh.paid_total));

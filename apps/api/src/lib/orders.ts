@@ -1,18 +1,20 @@
 // Order engine shared by POS, waiter and guest QR flows: pricing, GST, KOTs, numbering.
 import type { OrderLineInput } from "@ros/shared";
 import type { Tx } from "../db.ts";
+import { ensureOpenDay } from "./dayclose.ts";
 import { badRequest, conflict, notFound } from "./http.ts";
 
 export const round2 = (n: number) => Math.round((n + Number.EPSILON) * 100) / 100;
 
-/** Next running number for today (in the outlet's timezone) — order #, KOT #, invoice #. */
+/** Next running number for the outlet's open business day — order #, KOT #, invoice #. */
 export async function nextCounter(tx: Tx, outletId: string, kind: "order" | "kot" | "invoice") {
+  const open = await ensureOpenDay(tx, outletId);
   const { rows } = await tx.query<{ value: number; day: string }>(
     `insert into outlet_counters (tenant_id, outlet_id, day, kind, value)
-     select o.tenant_id, o.id, (now() at time zone o.timezone)::date, $2, 1 from outlets o where o.id = $1
+     select o.tenant_id, o.id, $3::date, $2, 1 from outlets o where o.id = $1
      on conflict (outlet_id, day, kind) do update set value = outlet_counters.value + 1
      returning value, day::text`,
-    [outletId, kind],
+    [outletId, kind, open.day],
   );
   if (!rows[0]) throw notFound("Outlet not found");
   return rows[0];

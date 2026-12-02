@@ -7,6 +7,7 @@ import { beep, useLive } from "@/lib/live";
 import { useOutlet } from "@/lib/outlet";
 import type { Floor, FloorTable, MenuCategory } from "@/lib/types";
 import { REQUEST_LABEL } from "@/lib/types";
+import { DayClosePanel } from "./DayClosePanel";
 import { OrderWorkspace, type Target } from "./OrderWorkspace";
 import { Badge, Button, ErrorNote, Select } from "./ui";
 
@@ -18,6 +19,8 @@ export function ServiceScreen({ user, mode }: { user: SessionUser; mode: "pos" |
   const [target, setTarget] = useState<Target | null>(null);
   const [refreshKey, setRefreshKey] = useState(0);
   const [error, setError] = useState<string | null>(null);
+  const [showDay, setShowDay] = useState(false);
+  const canDayClose = (user.permissions as string[]).some((p) => p === "day.close" || p === "cash.manage");
   const lastRequests = useRef<number>(0);
 
   const loadFloor = useCallback(async () => {
@@ -49,6 +52,8 @@ export function ServiceScreen({ user, mode }: { user: SessionUser; mode: "pos" |
   });
 
   if (!outletId) return <ErrorNote message={outletError ?? "You are not assigned to an outlet yet."} />;
+
+  if (showDay) return <DayClosePanel user={user} outletId={outletId} onBack={() => { setShowDay(false); loadFloor(); }} />;
 
   if (target) {
     return (
@@ -85,6 +90,7 @@ export function ServiceScreen({ user, mode }: { user: SessionUser; mode: "pos" |
           <div className="flex gap-2">
             <Button variant="secondary" onClick={() => setTarget({ kind: "new", type: "takeaway" })}>+ Takeaway</Button>
             <Button variant="secondary" onClick={() => setTarget({ kind: "new", type: "delivery" })}>+ Delivery</Button>
+            {canDayClose && <Button variant="secondary" onClick={() => setShowDay(true)}>Day close</Button>}
           </div>
         )}
       </div>

@@ -1,11 +1,11 @@
 "use client";
 
 import { useEffect, useState } from "react";
-import { formatINR, type Permission, type SessionUser } from "@ros/shared";
+import { formatINR, type OrderType, type Permission, type SessionUser } from "@ros/shared";
 import { api } from "@/lib/api";
 import type { CartLine, MenuCategory, Order, OrderItem } from "@/lib/types";
-import { cartLinePrice, lineTotal } from "@/lib/types";
-import { CartList, FoodDot, MenuPicker, Sheet, toLineInput } from "./menu";
+import { cartLinePrice, itemPrice, lineTotal, needsOptions, suggestionsFor, type MenuItem } from "@/lib/types";
+import { CartList, ComboLines, FoodDot, MenuPicker, newCartLine, OptionsSheet, Sheet, toLineInput } from "./menu";
 import { Badge, Button, ErrorNote, Field, Input } from "./ui";
 
 export type Target =
@@ -13,17 +13,24 @@ export type Target =
   | { kind: "new"; type: "dine_in"; tableId: string; tableName: string }
   | { kind: "new"; type: "takeaway" | "delivery" };
 
-const STATUS_TONE = { pending: "amber", new: "stone", preparing: "brand", ready: "green", served: "stone", void: "red" } as const;
-const STATUS_LABEL = { pending: "Awaiting approval", new: "Sent", preparing: "Cooking", ready: "Ready", served: "Served", void: "Void" } as const;
+const STATUS_TONE = { pending: "amber", new: "amber", preparing: "brand", ready: "green", served: "stone", void: "red" } as const;
+const STATUS_LABEL = { pending: "In kitchen", new: "In kitchen", preparing: "Cooking", ready: "Ready", served: "Served", void: "Void" } as const;
 
-/** Taking and managing one order: menu on one side, the ticket and actions on the other. */
+/**
+ * One order. On the floor (waiter): menu + ticket, send to kitchen, add more later, serve, ask for the bill.
+ * At the counter: takeaway / delivery orders in full; for a table, its bill only (discount, print, payment).
+ */
 export function OrderWorkspace({
-  user, outletId, target, menu, refreshKey, onClose, onOpened,
+  user, outletId, target, menu, kitchenScreen = false, mode = "waiter", refreshKey, onClose, onOpened,
 }: {
+  /** "pos" = the counter, "waiter" = the floor. */
+  mode?: "pos" | "waiter";
   user: SessionUser;
   outletId: string;
   target: Target;
   menu: MenuCategory[];
+  /** The outlet has a kitchen screen: cooks mark Cooking / Ready. Without one, staff mark Served straight away. */
+  kitchenScreen?: boolean;
   refreshKey: number;
   onClose: () => void;
   onOpened: (orderId: string) => void;
@@ -33,8 +40,9 @@ export function OrderWorkspace({
   const [cart, setCart] = useState<CartLine[]>([]);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
-  const [sheet, setSheet] = useState<null | "pay" | "discount" | "receipt" | "customer" | { void: OrderItem }>(null);
+  const [sheet, setSheet] = useState<null | "pay" | "discount" | "receipt" | "customer" | "cancel" | { void: OrderItem }>(null);
   const [mobileView, setMobileView] = useState<"menu" | "ticket">("ticket");
+  const [choosingUpsell, setChoosingUpsell] = useState<{ item: MenuItem; upsellOf: string } | null>(null);
   const orderId = target.kind === "order" ? target.orderId : null;
 
   useEffect(() => {
@@ -80,56 +88,97 @@ export function OrderWorkspace({
   }
 
   const live = order?.items.filter((i) => i.status !== "void") ?? [];
-  const pending = live.filter((i) => i.status === "pending");
-  const cartTotal = cart.reduce((s, l) => s + cartLinePrice(l), 0);
+  const inKitchen = live.filter((i) => i.status === "new" || i.status === "preparing").length;
+  const cookingCount = live.filter((i) => i.status === "preparing").length;
+  const readyCount = live.filter((i) => i.status === "ready").length;
+  const servedCount = live.filter((i) => i.status === "served").length;
+  // With a kitchen screen, only dishes the kitchen marked ready can be served.
+  const servable = kitchenScreen ? readyCount : inKitchen + readyCount;
+  // Prices follow the order type: takeaway and delivery can have their own price.
+  const channel: OrderType = order?.type ?? (target.kind === "new" ? target.type : "dine_in");
+  const cartTotal = cart.reduce((s, l) => s + cartLinePrice(l, channel), 0);
+  // "Goes well with" for the dishes being added now; skip anything already on the order.
+  const suggestions = (!order || order.status === "open") && cart.length
+    ? suggestionsFor(menu, [...new Set([...cart].reverse().map((l) => l.item.id))], [...cart.map((l) => l.item.id), ...live.map((i) => i.item_id)], 4)
+    : [];
+  function addSuggestion(s: { item: MenuItem; upsellOf: string }) {
+    if (needsOptions(s.item)) setChoosingUpsell(s);
+    else setCart((c) => [...c, { ...newCartLine(s.item, null, []), upsellOf: s.upsellOf }]);
+  }
   const title = order
     ? `${order.table_name ? `Table ${order.table_name}` : order.type === "takeaway" ? "Takeaway" : "Delivery"} · #${order.order_no}`
     : target.kind === "new" && target.type === "dine_in" ? `Table ${target.tableName} · new order` : `New ${target.kind === "new" ? target.type : ""}`;
   const isOpen = !order || order.status === "open";
   const due = order ? Number(order.total) - Number(order.paid_total) : 0;
+  const atCounter = mode === "pos";
+  // At the counter a table's order is its bill: dishes are added on the floor.
+  const billOnly = atCounter && channel === "dine_in";
+  const canAdd = isOpen && !billOnly;
+  const canBill = atCounter && can("billing.collect");
+  const canCancelOrder = atCounter && can("orders.void") && order && (order.status === "open" || order.status === "billed") && Number(order.paid_total) === 0;
 
   return (
-    <div className="grid min-h-0 gap-4 lg:h-[calc(100vh-9rem)] lg:grid-cols-[1fr_400px]">
+    <div className={billOnly ? "mx-auto grid min-h-0 max-w-xl gap-4" : "grid min-h-0 gap-4 lg:h-[calc(100vh-9rem)] lg:grid-cols-[1fr_400px]"}>
       {/* Mobile switcher */}
-      <div className="flex gap-2 lg:hidden">
+      {!billOnly && <div className="flex gap-2 lg:hidden">
         <Button variant={mobileView === "ticket" ? "primary" : "secondary"} className="flex-1" onClick={() => setMobileView("ticket")}>
           Ticket{cart.length ? ` (${cart.length} new)` : ""}
         </Button>
-        {isOpen && <Button variant={mobileView === "menu" ? "primary" : "secondary"} className="flex-1" onClick={() => setMobileView("menu")}>Add items</Button>}
-      </div>
+        {canAdd && <Button variant={mobileView === "menu" ? "primary" : "secondary"} className="flex-1" onClick={() => setMobileView("menu")}>Add items</Button>}
+      </div>}
 
-      <section className={`min-h-0 ${mobileView === "menu" ? "" : "hidden"} lg:block`}>
-        {isOpen ? (
-          <MenuPicker menu={menu} onAdd={(l) => { setCart((c) => [...c, l]); }} />
+      {!billOnly && <section className={`min-h-0 ${mobileView === "menu" ? "" : "hidden"} lg:block`}>
+        {canAdd ? (
+          <MenuPicker menu={menu} channel={channel} onAdd={(l) => { setCart((c) => [...c, l]); }} />
         ) : (
           <div className="grid h-full place-items-center rounded-xl border border-dashed border-stone-300 p-8 text-center text-sm text-stone-500">
-            The bill is printed. {can("orders.void") ? "Reopen it to add items." : "Ask a manager to reopen it to add items."}
+            The bill is printed. {can("orders.void") ? "Reopen it at the counter to add items." : "Ask a manager to reopen it to add items."}
           </div>
         )}
-      </section>
+      </section>}
 
-      <aside className={`flex min-h-0 flex-col rounded-xl border border-stone-200 bg-white shadow-sm ${mobileView === "ticket" ? "" : "hidden"} lg:flex`}>
+      <aside className={`flex min-h-0 flex-col rounded-xl border border-stone-200 bg-white shadow-sm ${billOnly || mobileView === "ticket" ? "" : "hidden"} lg:flex`}>
         <header className="flex items-center justify-between gap-2 border-b border-stone-100 px-4 py-3">
           <div>
             <h2 className="font-semibold">{title}</h2>
             {order && (
               <p className="text-xs text-stone-500">
                 {order.status === "billed" ? `Bill ${order.invoice_no}` : order.status}
+                {order.waiter_name && order.type === "dine_in" ? ` · ${order.waiter_name}` : ""}
                 {order.customer_name ? ` · ${order.customer_name}` : ""}
                 {order.source === "qr" ? " · QR order" : ""}
               </p>
             )}
           </div>
-          <Button variant="ghost" onClick={onClose}>Close</Button>
+          <div className="flex items-center gap-2">
+            {order?.bill_requested && order.status === "open" && <Badge tone="amber">Bill requested</Badge>}
+            <Button variant="ghost" onClick={onClose}>Close</Button>
+          </div>
         </header>
+        {billOnly && order?.status === "open" && (
+          <p className="border-b border-stone-100 bg-stone-50 px-4 py-2 text-xs text-stone-500">Dishes are added by the waiter on the floor. The counter prints the bill and takes payment.</p>
+        )}
 
         <div className="min-h-0 flex-1 overflow-y-auto px-4 py-2">
-          {pending.length > 0 && (
-            <div className="my-2 rounded-lg bg-amber-50 p-3 ring-1 ring-amber-200">
-              <p className="text-sm font-medium text-amber-900">Guest added {pending.length} item{pending.length > 1 ? "s" : ""} from the QR menu</p>
-              <div className="mt-2 flex gap-2">
-                <Button disabled={busy} onClick={() => run(() => api(`/orders/${order!.id}/approve`, { method: "POST" }))}>Accept & send to kitchen</Button>
-              </div>
+          {order && (inKitchen > 0 || readyCount > 0) && (
+            <div className="my-2 flex flex-wrap items-center justify-between gap-2 rounded-lg bg-stone-50 px-3 py-2 ring-1 ring-stone-200">
+              <span className="text-sm">
+                {inKitchen > 0 && (
+                  <span className="font-medium text-amber-700">
+                    {kitchenScreen && cookingCount > 0
+                      ? [inKitchen - cookingCount ? `${inKitchen - cookingCount} not started` : "", `${cookingCount} cooking`].filter(Boolean).join(" · ")
+                      : `${inKitchen} in kitchen`}
+                  </span>
+                )}
+                {inKitchen > 0 && readyCount > 0 && " · "}
+                {readyCount > 0 && <span className="font-medium text-green-700">{readyCount} ready</span>}
+                {servedCount > 0 && <span className="text-stone-500"> · {servedCount} served</span>}
+              </span>
+              {isOpen && !billOnly && servable > 0 && (
+                <Button variant="secondary" disabled={busy} onClick={() => run(() => api(`/orders/${order.id}/served`, { method: "POST" }))}>
+                  {kitchenScreen ? "Serve all ready" : "All served"}
+                </Button>
+              )}
             </div>
           )}
 
@@ -142,12 +191,13 @@ export function OrderWorkspace({
                     <div className="text-sm font-medium">
                       {i.qty} × {i.name}{i.variant_name && <span className="text-stone-500"> · {i.variant_name}</span>}
                     </div>
+                    <ComboLines parts={i.combo} />
                     {i.addons.length > 0 && <div className="text-xs text-stone-500">+ {i.addons.map((a) => a.name).join(", ")}</div>}
                     {i.notes && <div className="text-xs italic text-stone-500">“{i.notes}”</div>}
                     <div className="mt-1 flex items-center gap-1.5">
                       <Badge tone={STATUS_TONE[i.status]}>{STATUS_LABEL[i.status]}</Badge>
                       {i.kot_no && <span className="text-xs text-stone-400">KOT {i.kot_no}</span>}
-                      {(i.status === "ready" || i.status === "new" || i.status === "preparing") && (
+                      {isOpen && !billOnly && (i.status === "ready" || (!kitchenScreen && (i.status === "new" || i.status === "preparing"))) && (
                         <button className="text-xs font-medium text-brand-700 hover:underline" onClick={() => run(() => api(`/kds/items/${i.id}`, { method: "PATCH", body: { status: "served" } }).then(() => api(`/orders/${order!.id}`)))}>
                           Mark served
                         </button>
@@ -157,9 +207,9 @@ export function OrderWorkspace({
                 </div>
                 <div className="flex flex-col items-end gap-1">
                   <span className="text-sm tabular-nums">{formatINR(lineTotal(i))}</span>
-                  {isOpen && i.status !== "void" && (i.status === "pending" || can("orders.void")) && (
+                  {isOpen && i.status !== "void" && ((i.status === "new" && !billOnly) || can("orders.void")) && (
                     <button className="text-xs text-red-600 hover:underline" onClick={() => setSheet({ void: i })}>
-                      {i.status === "pending" ? "Reject" : "Void"}
+                      {i.status === "new" && !can("orders.void") ? "Cancel" : "Void"}
                     </button>
                   )}
                 </div>
@@ -170,7 +220,21 @@ export function OrderWorkspace({
           {cart.length > 0 && (
             <div className="mt-3 rounded-lg border border-brand-100 bg-brand-50/50 p-3">
               <div className="mb-1 text-xs font-semibold uppercase tracking-wide text-brand-700">New items</div>
-              <CartList lines={cart} onChange={setCart} />
+              <CartList lines={cart} onChange={setCart} channel={channel} />
+              {suggestions.length > 0 && (
+                <div className="mt-2 border-t border-brand-100 pt-2">
+                  <div className="mb-1.5 text-xs text-stone-500">Suggest to the guest</div>
+                  <div className="flex flex-wrap gap-1.5">
+                    {suggestions.map((s) => (
+                      <button key={s.item.id} type="button" onClick={() => addSuggestion(s)}
+                        className="flex items-center gap-1.5 rounded-full bg-white px-2.5 py-1 text-xs font-medium ring-1 ring-brand-200 hover:bg-brand-50">
+                        <FoodDot type={s.item.food_type} />+ {s.item.name}
+                        <span className="tabular-nums text-stone-500">{formatINR(itemPrice(s.item, null, channel))}</span>
+                      </button>
+                    ))}
+                  </div>
+                </div>
+              )}
             </div>
           )}
 
@@ -188,9 +252,24 @@ export function OrderWorkspace({
             >
               Send to kitchen · {formatINR(cartTotal)}
             </Button>
+          ) : order && !atCounter ? (
+            // The floor: the waiter asks the counter for the bill; payment happens there.
+            <div className="space-y-2">
+              {order.status === "open" && (order.bill_requested ? (
+                <p className="rounded-lg bg-amber-50 px-3 py-2 text-center text-sm text-amber-800 ring-1 ring-amber-200">Bill requested · the counter will print it</p>
+              ) : (
+                <Button className="w-full py-3" disabled={busy || !live.length || order.type !== "dine_in"} onClick={() => run(() => api(`/orders/${order.id}/request-bill`, { method: "POST" }))}>
+                  Request bill
+                </Button>
+              ))}
+              {order.status === "billed" && (
+                <p className="rounded-lg bg-green-50 px-3 py-2 text-center text-sm text-green-800 ring-1 ring-green-200">Bill printed · {formatINR(due)} to collect at the counter</p>
+              )}
+              {order.status === "paid" && <Button className="w-full" onClick={onClose}>Paid · Done</Button>}
+            </div>
           ) : order && (
             <div className="grid grid-cols-2 gap-2">
-              {order.status === "open" && (
+              {order.status === "open" && canBill && (
                 <>
                   {can("billing.discount") && <Button variant="secondary" onClick={() => setSheet("discount")}>Discount</Button>}
                   <Button className={can("billing.discount") ? "" : "col-span-2"} disabled={busy || !live.length} onClick={() => run(() => api(`/orders/${order.id}/bill`, { method: "POST" }))}>
@@ -217,11 +296,20 @@ export function OrderWorkspace({
                   <Button onClick={onClose}>Done</Button>
                 </>
               )}
+              {canCancelOrder && (
+                <Button variant="ghost" className="col-span-2 text-red-600" onClick={() => setSheet("cancel")}>
+                  {live.length ? "Cancel order" : "Cancel empty order · free the table"}
+                </Button>
+              )}
             </div>
           )}
         </footer>
       </aside>
 
+      {choosingUpsell && (
+        <OptionsSheet item={choosingUpsell.item} channel={channel} onClose={() => setChoosingUpsell(null)}
+          onConfirm={(l) => { setCart((c) => [...c, { ...l, upsellOf: choosingUpsell.upsellOf }]); setChoosingUpsell(null); }} />
+      )}
       {sheet === "pay" && order && <PaymentSheet order={order} onClose={() => setSheet(null)} onPaid={(o) => { setOrder(o); setSheet(o.status === "paid" ? "receipt" : null); }} />}
       {sheet === "discount" && order && <DiscountSheet order={order} onClose={() => setSheet(null)} onDone={(o) => { setOrder(o); setSheet(null); }} />}
       {sheet === "receipt" && order && <ReceiptSheet order={order} onClose={() => setSheet(null)} />}
@@ -242,8 +330,27 @@ export function OrderWorkspace({
           </form>
         </Sheet>
       )}
+      {sheet === "cancel" && order && (
+        <Sheet title={`Cancel order #${order.order_no}`} onClose={() => setSheet(null)}>
+          <form
+            className="space-y-3"
+            onSubmit={(e) => {
+              e.preventDefault();
+              const reason = String(new FormData(e.currentTarget).get("reason"));
+              setSheet(null);
+              run(async () => { await api(`/orders/${order.id}/cancel`, { method: "POST", body: { reason } }); onClose(); });
+            }}
+          >
+            <p className="text-sm text-stone-600">Every dish is voided and {order.table_name ? `table ${order.table_name} is freed` : "the order is closed"}. Nothing is charged.</p>
+            <Field label="Reason" hint="Saved in the activity log">
+              <Input name="reason" required minLength={2} autoFocus placeholder="e.g. Guests left before ordering" />
+            </Field>
+            <Button type="submit" variant="danger" className="w-full">Cancel order</Button>
+          </form>
+        </Sheet>
+      )}
       {sheet && typeof sheet === "object" && "void" in sheet && order && (
-        <Sheet title={`${sheet.void.status === "pending" ? "Reject" : "Void"} ${sheet.void.name}`} onClose={() => setSheet(null)}>
+        <Sheet title={`Cancel ${sheet.void.name}`} onClose={() => setSheet(null)}>
           <form
             className="space-y-3"
             onSubmit={(e) => {
@@ -255,7 +362,7 @@ export function OrderWorkspace({
             }}
           >
             <Field label="Reason" hint="Saved in the activity log">
-              <Input name="reason" required minLength={2} autoFocus defaultValue={sheet.void.status === "pending" ? "Not available" : ""} />
+              <Input name="reason" required minLength={2} autoFocus placeholder="e.g. Guest ordered by mistake" />
             </Field>
             <Button type="submit" variant="danger" className="w-full">Confirm</Button>
           </form>
@@ -421,7 +528,10 @@ export function ReceiptSheet({ order, onClose }: { order: Order; onClose: () => 
         <div className="my-2 border-t border-dashed border-stone-400" />
         {lines.map((i) => (
           <div key={i.id} className="flex justify-between gap-2">
-            <span>{i.qty} {i.name}{i.variant_name ? ` (${i.variant_name})` : ""}{i.addons.length ? ` +${i.addons.map((a) => a.name).join(",")}` : ""}</span>
+            <span>
+              {i.qty} {i.name}{i.variant_name ? ` (${i.variant_name})` : ""}{i.addons.length ? ` +${i.addons.map((a) => a.name).join(",")}` : ""}
+              <ComboLines parts={i.combo} className="pl-3 text-[11px]" />
+            </span>
             <span className="tabular-nums">{lineTotal(i).toFixed(2)}</span>
           </div>
         ))}

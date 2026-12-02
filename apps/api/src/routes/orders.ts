@@ -10,6 +10,7 @@ import {
   billOrder, getOrderDetail, hasPendingOnlinePayment, insertLines, nextCounter, priceLines, recalcOrder, round2, sendToKitchen,
 } from "../lib/orders.ts";
 import { publish } from "../realtime.ts";
+import { hasKitchenScreen } from "./kds.ts";
 
 export const ordersRouter = Router();
 ordersRouter.use(requireAuth, requireTenantUser);
@@ -20,6 +21,8 @@ export const lineSchema = z.object({
   addonIds: z.array(z.string().uuid()).max(20).optional(),
   qty: z.number().int().min(1).max(99),
   notes: z.string().trim().max(200).optional(),
+  upsellOf: z.string().uuid().optional(),
+  combo: z.array(z.object({ groupId: z.string().uuid(), itemIds: z.array(z.string().uuid()).max(10) })).max(10).optional(),
 });
 
 async function lockOrder(tx: Tx, auth: AuthContext, id: string) {
@@ -37,6 +40,8 @@ function assertOpen(order: { status: string }) {
 
 const sourceFor = (auth: AuthContext) => (auth.role === "waiter" ? "waiter" : "pos") as "waiter" | "pos";
 
+
+
 /** Live floor: tables with their running order, open takeaway/delivery orders, open guest requests. */
 ordersRouter.get("/floor", requirePermission("orders.take"), async (req, res) => {
   const outletId = z.string().uuid().parse(req.query.outletId);
@@ -46,17 +51,25 @@ ordersRouter.get("/floor", requirePermission("orders.take"), async (req, res) =>
     const tables = (await tx.query(
       `select t.id, t.name, t.area, t.seats, t.qr_token,
               o.id as order_id, o.order_no, o.status as order_status, o.total, o.guests, o.created_at as order_started,
-              (select count(*) from order_items oi where oi.order_id = o.id and oi.status = 'pending')::int as pending_items,
-              (select count(*) from order_items oi where oi.order_id = o.id and oi.status = 'ready')::int as ready_items
+              w.name as waiter_name,
+              exists (select 1 from service_requests r where r.table_id = t.id and r.type = 'bill' and r.status = 'open') as bill_requested,
+              (select count(*) from order_items oi where oi.order_id = o.id and oi.status in ('new', 'preparing'))::int as kitchen_items,
+              (select count(*) from order_items oi where oi.order_id = o.id and oi.status = 'preparing')::int as cooking_items,
+              (select count(*) from order_items oi where oi.order_id = o.id and oi.status = 'ready')::int as ready_items,
+              (select count(*) from order_items oi where oi.order_id = o.id and oi.status = 'served')::int as served_items
          from dining_tables t
          left join orders o on o.table_id = t.id and o.status in ('open', 'billed')
+         left join users w on w.id = o.waiter_id
         where t.outlet_id = $1 and t.is_active
         order by t.area, t.sort_order, t.name`,
       [outletId],
     )).rows;
     const counter = (await tx.query(
       `select o.id, o.order_no, o.type, o.status, o.total, o.customer_name, o.created_at,
-              (select count(*) from order_items oi where oi.order_id = o.id and oi.status = 'ready')::int as ready_items
+              (select count(*) from order_items oi where oi.order_id = o.id and oi.status in ('new', 'preparing'))::int as kitchen_items,
+              (select count(*) from order_items oi where oi.order_id = o.id and oi.status = 'preparing')::int as cooking_items,
+              (select count(*) from order_items oi where oi.order_id = o.id and oi.status = 'ready')::int as ready_items,
+              (select count(*) from order_items oi where oi.order_id = o.id and oi.status = 'served')::int as served_items
          from orders o where o.outlet_id = $1 and o.table_id is null and o.status in ('open', 'billed')
         order by o.created_at`,
       [outletId],
@@ -67,7 +80,9 @@ ordersRouter.get("/floor", requirePermission("orders.take"), async (req, res) =>
         where r.outlet_id = $1 and r.status = 'open' order by r.created_at`,
       [outletId],
     )).rows;
-    const outlet = (await tx.query("select id, name, code, service_charge_pct, qr_order_mode from outlets where id = $1", [outletId])).rows[0];
+    const outlet = (await tx.query("select id, name, code, service_charge_pct, kitchen_screen from outlets where id = $1", [outletId])).rows[0];
+    // The kitchen screen counts only while the plan includes it.
+    outlet.kitchen_screen = !!outlet.kitchen_screen && !!auth.entitlements?.features.kitchen_display;
     return { outlet, tables, counter, requests };
   });
   res.json(data);
@@ -113,7 +128,7 @@ ordersRouter.post("/", requirePermission("orders.take"), async (req, res) => {
         input.customerName ?? null, input.customerPhone ?? null, input.notes ?? null, auth.id],
     )).rows[0];
     if (input.items.length) {
-      const lines = await priceLines(tx, input.outletId, input.items);
+      const lines = await priceLines(tx, input.outletId, input.items, input.type);
       await insertLines(tx, auth.tenantId!, created.id, lines, { status: "new", addedBy: auth.id, source: sourceFor(auth) });
       await sendToKitchen(tx, created, auth.id);
     }
@@ -133,7 +148,7 @@ ordersRouter.post("/:id/items", requirePermission("orders.take"), async (req, re
   const order = await withContext(auth.db, async (tx) => {
     const o = await lockOrder(tx, auth, id);
     if (o.status !== "open") throw conflict("The bill is already printed; reopen it to add items");
-    const lines = await priceLines(tx, o.outlet_id, items);
+    const lines = await priceLines(tx, o.outlet_id, items, o.type);
     await insertLines(tx, auth.tenantId!, id, lines, { status: "new", addedBy: auth.id, source: sourceFor(auth) });
     await sendToKitchen(tx, o, auth.id);
     await recalcOrder(tx, id);
@@ -144,26 +159,31 @@ ordersRouter.post("/:id/items", requirePermission("orders.take"), async (req, re
   res.json({ order });
 });
 
-/** Accepts guest QR items waiting for staff approval and sends them to the kitchen. */
-ordersRouter.post("/:id/approve", requirePermission("orders.take"), async (req, res) => {
+/**
+ * One tap for the whole table: marks dishes served. With a kitchen screen only the ones the kitchen has marked
+ * ready; without one, everything that has gone to the kitchen.
+ */
+ordersRouter.post("/:id/served", requirePermission("orders.take"), async (req, res) => {
   const id = z.string().uuid().parse(req.params.id);
   const auth = req.auth!;
   const order = await withContext(auth.db, async (tx) => {
     const o = await lockOrder(tx, auth, id);
     assertOpen(o);
-    const { rowCount } = await tx.query("update order_items set status = 'new' where order_id = $1 and status = 'pending'", [id]);
-    if (!rowCount) throw conflict("Nothing is waiting for approval");
-    if (o.status === "billed") await tx.query("update orders set status = 'open' where id = $1", [id]);
-    await sendToKitchen(tx, o, auth.id);
-    await recalcOrder(tx, id);
-    await audit(tx, req, { action: "order.approve_qr", entity: "order", entityId: id, outletId: o.outlet_id, meta: { count: rowCount } });
+    const screen = await hasKitchenScreen(tx, o.outlet_id, auth.entitlements?.features);
+    await tx.query(
+      "update order_items set status = 'served' where order_id = $1 and status = any($2::text[])",
+      [id, screen ? ["ready"] : ["new", "preparing", "ready"]],
+    );
     return getOrderDetail(tx, id);
   });
-  publish({ kind: "kot", outletId: order.outlet_id, orderId: id, tableId: order.table_id ?? undefined });
+  publish({ kind: "item", outletId: order.outlet_id, orderId: id, tableId: order.table_id ?? undefined });
   res.json({ order });
 });
 
-/** Voids a line. Rejecting a guest's unapproved item needs orders.take; voiding a sent item needs orders.void. */
+/**
+ * Voids a line, with a reason. Floor staff (orders.take) can cancel a dish the kitchen hasn't started yet
+ * (e.g. a guest's QR mistake); once it is cooking, ready or served it needs a manager (orders.void).
+ */
 ordersRouter.post("/:id/items/:itemId/void", requirePermission("orders.take"), async (req, res) => {
   const id = z.string().uuid().parse(req.params.id);
   const itemId = z.string().uuid().parse(req.params.itemId);
@@ -174,11 +194,11 @@ ordersRouter.post("/:id/items/:itemId/void", requirePermission("orders.take"), a
     if (o.status !== "open") throw conflict("Reopen the bill before changing items");
     const item = (await tx.query("select * from order_items where id = $1 and order_id = $2", [itemId, id])).rows[0];
     if (!item || item.status === "void") throw notFound("Item not found");
-    if (item.status !== "pending" && !can(auth, "orders.void")) throw forbidden("A manager must void items already sent to the kitchen");
+    if (item.status !== "new" && !can(auth, "orders.void")) throw forbidden("A manager must void dishes the kitchen has started");
     await tx.query("update order_items set status = 'void', void_reason = $2, voided_by = $3 where id = $1", [itemId, reason, auth.id]);
     await recalcOrder(tx, id);
     await audit(tx, req, { action: "order.void_item", entity: "order_item", entityId: itemId, outletId: o.outlet_id,
-      meta: { orderId: id, name: item.name, qty: item.qty, reason, wasSent: item.status !== "pending" } });
+      meta: { orderId: id, name: item.name, qty: item.qty, reason, status: item.status } });
     return getOrderDetail(tx, id);
   });
   publish({ kind: "item", outletId: order.outlet_id, orderId: id, tableId: order.table_id ?? undefined });
@@ -203,13 +223,40 @@ ordersRouter.post("/:id/discount", requirePermission("billing.discount"), async 
   res.json({ order });
 });
 
-/** Prints the bill: freezes items and assigns the GST invoice number. */
-ordersRouter.post("/:id/bill", requirePermission("orders.take"), async (req, res) => {
+/**
+ * Waiter asks the counter for the table's bill. The counter sees "Bill requested" on the table (the same request a
+ * guest makes from the QR page) and prints it.
+ */
+ordersRouter.post("/:id/request-bill", requirePermission("orders.take"), async (req, res) => {
+  const id = z.string().uuid().parse(req.params.id);
+  const auth = req.auth!;
+  const order = await withContext(auth.db, async (tx) => {
+    const o = await lockOrder(tx, auth, id);
+    if (o.status !== "open") throw conflict(o.status === "billed" ? "The bill is already printed" : "This order is already closed");
+    if (!o.table_id) throw badRequest("Only table orders ask the counter for the bill");
+    const live = (await tx.query("select 1 from order_items where order_id = $1 and status <> 'void' limit 1", [id])).rows[0];
+    if (!live) throw conflict("Nothing to bill yet");
+    const open = (await tx.query("select id from service_requests where table_id = $1 and type = 'bill' and status = 'open'", [o.table_id])).rows[0];
+    if (!open) {
+      await tx.query("insert into service_requests (tenant_id, outlet_id, table_id, type) values ($1, $2, $3, 'bill')", [o.tenant_id, o.outlet_id, o.table_id]);
+    }
+    await audit(tx, req, { action: "order.request_bill", entity: "order", entityId: id, outletId: o.outlet_id });
+    return getOrderDetail(tx, id);
+  });
+  publish({ kind: "request", outletId: order.outlet_id, orderId: id, tableId: order.table_id ?? undefined });
+  res.json({ order });
+});
+
+/** Prints the bill (counter): freezes items and assigns the GST invoice number. */
+ordersRouter.post("/:id/bill", requirePermission("billing.collect"), async (req, res) => {
   const id = z.string().uuid().parse(req.params.id);
   const auth = req.auth!;
   const order = await withContext(auth.db, async (tx) => {
     const o = await lockOrder(tx, auth, id);
     const invoiceNo = await billOrder(tx, o);
+    if (o.table_id) {
+      await tx.query("update service_requests set status = 'done', resolved_by = $2, resolved_at = now() where table_id = $1 and type = 'bill' and status = 'open'", [o.table_id, auth.id]);
+    }
     await audit(tx, req, { action: "order.bill", entity: "order", entityId: id, outletId: o.outlet_id, meta: { invoiceNo } });
     return getOrderDetail(tx, id);
   });

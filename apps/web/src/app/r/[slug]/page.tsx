@@ -22,7 +22,7 @@ export default function RestaurantLoginPage() {
   const [pin, setPin] = useState("");
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
-  // The desktop app is the outlet counter: counter PIN only. In a browser: owners and managers by email.
+  // The desktop app: the outlet's counter PIN (Counter) or kitchen PIN (Kitchen screen). In a browser: owners and managers by email.
   const [desktop, setDesktop] = useState(false);
   // In the desktop app this computer belongs to one outlet: no outlet picker, every sign-in locked to it.
   const [device, setDevice] = useState<DesktopDevice | null>(null);
@@ -104,7 +104,7 @@ export default function RestaurantLoginPage() {
       <h2 className="text-2xl font-semibold">{restaurant.name}</h2>
       <p className="text-xs font-medium tracking-wide text-stone-400">Restaurant ID {restaurant.slug.toUpperCase()}</p>
       <p className="mt-1 text-sm text-stone-500">
-        {desktop ? "Enter this outlet's counter PIN." : "Owners and managers sign in with email."}
+        {desktop ? "Enter this outlet's counter PIN or kitchen PIN." : "Owners and managers sign in with email."}
       </p>
 
       {!desktop ? (

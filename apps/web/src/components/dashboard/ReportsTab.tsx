@@ -14,6 +14,7 @@ interface Summary {
   byHour: { hour: number; orders: number; sales: string }[];
   byOutlet: { name: string; orders: number; sales: string }[];
   voids: { name: string; qty: number; void_reason: string; voided_by: string | null; updated_at: string }[];
+  upsell: { lines: number; qty: number; sales: string; orders: number; top: { name: string; suggested_with: string | null; qty: number; sales: string }[] };
 }
 
 const today = () => new Date().toLocaleDateString("en-CA", { timeZone: "Asia/Kolkata" });
@@ -90,6 +91,19 @@ export function ReportsTab() {
             <Card title="By channel"><Table head={["Channel", "Orders", "Sales"]} rows={data.byType.map((r) => [`${r.type.replace("_", "-")} · ${r.source.toUpperCase()}`, String(r.orders), formatINR(r.sales)])} /></Card>
             <Card title="Voided after sending to kitchen"><Table head={["Dish", "Reason", "By"]} rows={data.voids.map((v) => [`${v.qty} × ${v.name}`, v.void_reason, v.voided_by ?? "—"])} /></Card>
           </div>
+          <Card title="Upsells (added from “goes well with”)">
+            {data.upsell.qty > 0 ? (
+              <>
+                <p className="mb-3 text-sm text-stone-600">
+                  <span className="font-semibold text-stone-900">{formatINR(data.upsell.sales)}</span> from {data.upsell.qty} suggested dish{data.upsell.qty > 1 ? "es" : ""} on {data.upsell.orders} order{data.upsell.orders > 1 ? "s" : ""}
+                  {Number(data.totals.gross_sales) > 0 && <> · {((Number(data.upsell.sales) / Number(data.totals.gross_sales)) * 100).toFixed(1)}% of food sales</>}
+                </p>
+                <Table head={["Dish", "Suggested with", "Qty", "Sales"]} rows={data.upsell.top.map((u) => [u.name, u.suggested_with ?? "—", String(u.qty), formatINR(u.sales)])} />
+              </>
+            ) : (
+              <p className="text-sm text-stone-500">No suggested dishes sold yet. Set “Goes well with” on dishes in the Menu tab.</p>
+            )}
+          </Card>
           {!outletId && data.byOutlet.length > 1 && (
             <Card title="By outlet"><Table head={["Outlet", "Orders", "Sales"]} rows={data.byOutlet.map((o) => [o.name, String(o.orders), formatINR(o.sales)])} /></Card>
           )}

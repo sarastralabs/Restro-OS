@@ -52,7 +52,7 @@ publicRouter.get("/branding/:slug/logo", async (req, res) => {
 /** Only what a guest should see: no staff names, ids of other tables or internal notes. */
 const GUEST_ORDER_SQL = `
   select o.id, o.order_no, o.status, o.subtotal, o.discount, o.service_charge, o.tax_total, o.round_off, o.total, o.paid_total,
-         coalesce(json_agg(json_build_object('id', oi.id, 'name', oi.name, 'variant', oi.variant_name, 'addons', oi.addons,
+         coalesce(json_agg(json_build_object('id', oi.id, 'name', oi.name, 'variant', oi.variant_name, 'addons', oi.addons, 'combo', oi.combo,
            'qty', oi.qty, 'unit_price', oi.unit_price, 'status', oi.status, 'notes', oi.notes) order by oi.created_at)
            filter (where oi.id is not null and oi.status <> 'void'), '[]') as items
     from orders o left join order_items oi on oi.order_id = o.id
@@ -72,7 +72,7 @@ publicRouter.get("/t/:token", async (req, res) => {
   const t = await resolveTable(req);
   const data = await withContext(t.db, async (tx) => {
     const info = (await tx.query(
-      `select tn.name as restaurant, tn.slug, o.name as outlet, o.address, o.service_charge_pct, o.qr_order_mode, dt.name as table_name
+      `select tn.name as restaurant, tn.slug, o.name as outlet, o.address, o.service_charge_pct, o.kitchen_screen, dt.name as table_name
          from dining_tables dt join outlets o on o.id = dt.outlet_id join tenants tn on tn.id = dt.tenant_id where dt.id = $1`,
       [t.tableId],
     )).rows[0];
@@ -81,7 +81,10 @@ publicRouter.get("/t/:token", async (req, res) => {
     const requests = (await tx.query("select type from service_requests where table_id = $1 and status = 'open'", [t.tableId])).rows.map((r) => r.type);
     const onlinePay = t.ent.features.online_payments && !!(await tx.query("select 1 from tenant_payment_settings where is_enabled")).rows[0];
     const branding = await loadBranding(tx, info.slug);
-    return { info, menu: menu.filter((c) => c.items.length), order, openRequests: requests, onlinePay, branding, guestOrdering: t.ent.features.guest_ordering };
+    // Guests only see what is being served right now (e.g. Breakfast only in the morning).
+    // Statuses the guest can see: with a kitchen screen also "Cooking" and "Ready".
+    info.kitchen_screen = !!info.kitchen_screen && !!t.ent.features.kitchen_display;
+    return { info, menu: menu.filter((c) => c.items.length && c.open_now), order, openRequests: requests, onlinePay, branding, guestOrdering: t.ent.features.guest_ordering };
   });
   res.json(data);
 });
@@ -95,8 +98,7 @@ publicRouter.post("/t/:token/orders", writeLimiter, async (req, res) => {
     guestName: z.string().trim().max(60).optional(),
   }).parse(req.body);
   const result = await withContext(t.db, async (tx) => {
-    const outlet = (await tx.query("select qr_order_mode from outlets where id = $1", [t.outletId])).rows[0];
-    const lines = await priceLines(tx, t.outletId, input.items);
+    const lines = await priceLines(tx, t.outletId, input.items, "dine_in");
     let order = (await tx.query("select * from orders where table_id = $1 and status in ('open', 'billed') for update", [t.tableId])).rows[0];
     if (order?.status === "billed") throw conflict("Your bill has been printed. Please ask the staff to add more items.");
     if (order) await assertOrderDayOpen(tx, order.id);
@@ -108,19 +110,19 @@ publicRouter.post("/t/:token/orders", writeLimiter, async (req, res) => {
         [t.db.tenantId, t.outletId, value, day, t.tableId, input.guestName ?? null],
       )).rows[0];
     }
-    const status = outlet.qr_order_mode === "auto" ? "new" : "pending";
-    await insertLines(tx, t.db.tenantId, order.id, lines, { status, addedBy: null, source: "qr" });
-    if (status === "new") await sendToKitchen(tx, order, null);
+    // Every order goes straight to the kitchen; staff can still cancel a wrong item.
+    await insertLines(tx, t.db.tenantId, order.id, lines, { status: "new", addedBy: null, source: "qr" });
+    await sendToKitchen(tx, order, null);
     await recalcOrder(tx, order.id);
     await tx.query(
       `insert into audit_logs (tenant_id, outlet_id, action, entity, entity_id, meta, ip)
        values ($1, $2, 'order.qr_items', 'order', $3, $4, $5)`,
-      [t.db.tenantId, t.outletId, order.id, JSON.stringify({ count: lines.length, status }), req.ip ?? null],
+      [t.db.tenantId, t.outletId, order.id, JSON.stringify({ count: lines.length }), req.ip ?? null],
     );
-    return { orderId: order.id as string, status };
+    return { orderId: order.id as string };
   });
-  publish({ kind: result.status === "new" ? "kot" : "order", outletId: t.outletId, orderId: result.orderId, tableId: t.tableId });
-  res.status(201).json({ ok: true, needsApproval: result.status === "pending" });
+  publish({ kind: "kot", outletId: t.outletId, orderId: result.orderId, tableId: t.tableId });
+  res.status(201).json({ ok: true });
 });
 
 /**
@@ -205,4 +207,17 @@ publicRouter.post("/t/:token/requests", writeLimiter, async (req, res) => {
   });
   publish({ kind: "request", outletId: t.outletId, tableId: t.tableId });
   res.status(201).json({ ok: true });
+});
+
+/** Dish photos for the guest QR menu and staff apps. Long-cached: the URL carries a version. */
+publicRouter.get("/menu-photos/:itemId", async (req, res) => {
+  const id = z.string().uuid().safeParse(req.params.itemId);
+  if (!id.success) throw notFound("Photo not found");
+  const row = await withoutContext(async (tx) => (await tx.query("select * from public_menu_photo($1)", [id.data])).rows[0]);
+  if (!row) throw notFound("Photo not found");
+  res.setHeader("content-type", row.photo_mime);
+  res.setHeader("cache-control", "public, max-age=604800, immutable");
+  res.setHeader("x-content-type-options", "nosniff");
+  res.setHeader("cross-origin-resource-policy", "cross-origin");
+  res.send(row.photo);
 });

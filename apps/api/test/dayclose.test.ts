@@ -78,7 +78,9 @@ before(async () => {
 
   outletId = (await call("/outlets", { token: owner })).body.outlets.find((x: any) => x.code === "BLR-KOR").id;
   const menu = (await call(`/menu?outletId=${outletId}`, { token: owner })).body.categories.flatMap((c: any) => c.items);
-  item = menu.find((i: any) => !i.variants.length && !i.addons.length);
+  // Dishes can be limited to serving hours; Butter Naan has none, so the tests do not depend on the time of day.
+  item = menu.find((i: any) => i.name === "Butter Naan");
+  assert.ok(item, "seeded Butter Naan");
   qrToken = (await call(`/tables?outletId=${outletId}`, { token: owner })).body.tables[0].qr_token;
 
   // The seeded manager works at Indiranagar only; give them this outlet for the permission tests.

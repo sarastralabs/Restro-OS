@@ -44,9 +44,11 @@ before(async () => {
 });
 
 after(async () => {
-  // Put the demo restaurants back to their plain plans.
+  // Put the demo restaurants back the way the seed left them.
   const reset = { features: Object.fromEntries(["qr_ordering", "online_payments", "kitchen_display", "waiter_app", "desktop_app", "reports", "custom_branding"].map((k) => [k, null])), limits: { max_outlets: null, max_staff: null, max_tables: null } };
   await overrides(spiceId, reset);
+  // The seed gives Spice Garden the kitchen screen (Indiranagar demo); keep that.
+  await overrides(spiceId, { features: { kitchen_display: true } });
   await overrides(urbanId, reset);
   await call(`/admin/tenants/${urbanId}/branding`, { method: "PUT", token: admin, body: { displayName: null, primaryColor: null, logoBase64: null } });
   server.close();

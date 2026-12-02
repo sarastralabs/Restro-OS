@@ -1,17 +1,17 @@
 import { useCallback, useEffect, useMemo, useState } from "react";
-import { Modal, Pressable, ScrollView, StyleSheet, Text, TextInput, View } from "react-native";
+import { Image, Modal, Pressable, ScrollView, StyleSheet, Text, TextInput, View } from "react-native";
 import { Button, ErrorText, FoodDot } from "../components/ui";
 import { api } from "../lib/api";
-import { colors, inr } from "../lib/config";
+import { API_URL, colors, inr } from "../lib/config";
 import { useLive } from "../lib/live";
 import { useTheme } from "../lib/theme";
-import type { CartLine, MenuAddon, MenuCategory, MenuItem, MenuVariant, Order, OrderItem } from "../lib/types";
-import { itemTotal, linePrice } from "../lib/types";
+import type { CartLine, ComboOption, MenuAddon, MenuCategory, MenuItem, MenuVariant, Order, OrderItem } from "../lib/types";
+import { allergenLabel, comboText, isFixedGroup, itemTotal, linePrice, needsOptions, suggestionsFor } from "../lib/types";
 import type { OpenTarget } from "./FloorScreen";
 
 const STATUS: Record<string, { label: string; color: string }> = {
-  pending: { label: "Guest QR · accept?", color: colors.amber },
-  new: { label: "Sent", color: colors.muted },
+  pending: { label: "In kitchen", color: colors.amber },
+  new: { label: "In kitchen", color: colors.amber },
   preparing: { label: "Cooking", color: colors.brand },
   ready: { label: "Ready to serve", color: colors.green },
   served: { label: "Served", color: colors.muted },
@@ -19,7 +19,7 @@ const STATUS: Record<string, { label: string; color: string }> = {
 
 let seq = 0;
 
-/** One table: what's on it, accept guest QR items, serve ready food, add more items, ask for the bill. */
+/** One table: what's on it and where the food is, mark dishes served, add more items, ask for the bill. */
 export function OrderScreen({ outletId, target, onBack }: { outletId: string; target: OpenTarget; onBack: () => void }) {
   const [orderId, setOrderId] = useState<string | null>("orderId" in target ? target.orderId : null);
   const [order, setOrder] = useState<Order | null>(null);
@@ -28,6 +28,7 @@ export function OrderScreen({ outletId, target, onBack }: { outletId: string; ta
   const [picking, setPicking] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
+  const [upsellChoosing, setUpsellChoosing] = useState<{ item: MenuItem; upsellOf: string } | null>(null);
 
   const loadOrder = useCallback(async () => {
     if (!orderId) return;
@@ -60,7 +61,8 @@ export function OrderScreen({ outletId, target, onBack }: { outletId: string; ta
 
   const send = () =>
     run(async () => {
-      const items = cart.map((l) => ({ itemId: l.item.id, variantId: l.variant?.id, addonIds: l.addons.map((a) => a.id), qty: l.qty, notes: l.notes.trim() || undefined }));
+      const items = cart.map((l) => ({ itemId: l.item.id, variantId: l.variant?.id, addonIds: l.addons.map((a) => a.id), qty: l.qty, notes: l.notes.trim() || undefined, upsellOf: l.upsellOf,
+        combo: l.combo?.map((g) => ({ groupId: g.groupId, itemIds: g.options.map((o) => o.item_id) })) }));
       const r = orderId
         ? await api<{ order: Order }>(`/orders/${orderId}/items`, { method: "POST", body: { items } })
         : await api<{ order: Order }>("/orders", { method: "POST", body: { outletId, type: "dine_in", tableId: "tableId" in target ? target.tableId : undefined, items } });
@@ -70,10 +72,20 @@ export function OrderScreen({ outletId, target, onBack }: { outletId: string; ta
     });
 
   const live = order?.items.filter((i) => i.status !== "void") ?? [];
-  const pending = live.filter((i) => i.status === "pending");
+  const inKitchen = live.filter((i) => i.status === "new" || i.status === "preparing").length;
+  const ready = live.filter((i) => i.status === "ready").length;
+  const cooking = live.filter((i) => i.status === "preparing").length;
+  const screen = !!order?.kitchen_screen;
+  const servable = screen ? ready : inKitchen + ready;
   const cartTotal = cart.reduce((s, l) => s + linePrice(l), 0);
   const isOpen = !order || order.status === "open";
   const theme = useTheme();
+  // "Goes well with" for the dishes being added now, newest first; nothing already on the order.
+  const suggestions = isOpen && cart.length
+    ? suggestionsFor(menu, [...new Set([...cart].reverse().map((l) => l.item.id))], [...cart.map((l) => l.item.id), ...live.map((i) => i.item_id)])
+    : [];
+  const addUpsell = (item: MenuItem, upsellOf: string, variant: MenuVariant | null = null, addons: MenuAddon[] = [], combo?: CartLine["combo"]) =>
+    setCart((c) => [...c, { key: `m${++seq}`, item, variant, addons, qty: 1, notes: "", upsellOf, combo }]);
 
   return (
     <View style={{ flex: 1 }}>
@@ -88,12 +100,17 @@ export function OrderScreen({ outletId, target, onBack }: { outletId: string; ta
       <ScrollView contentContainerStyle={{ padding: 16, paddingBottom: 140 }}>
         <ErrorText message={error} />
 
-        {pending.length > 0 && (
+        {isOpen && inKitchen + ready > 0 && (
           <View style={st.accept}>
             <Text style={{ fontWeight: "600", color: "#92400e", marginBottom: 8 }}>
-              Guest ordered {pending.length} item{pending.length > 1 ? "s" : ""} from the QR menu
+              {[
+                screen && cooking ? [inKitchen - cooking ? `${inKitchen - cooking} not started` : "", `${cooking} cooking`].filter(Boolean).join(" · ") : inKitchen ? `${inKitchen} in kitchen` : "",
+                ready ? `${ready} ready to serve` : "",
+              ].filter(Boolean).join(" · ")}
             </Text>
-            <Button title="Accept & send to kitchen" onPress={() => run(() => api(`/orders/${orderId}/approve`, { method: "POST" }))} busy={busy} />
+            {servable > 0 && (
+              <Button title={screen ? "Serve all ready" : "All served"} variant="secondary" onPress={() => run(() => api(`/orders/${orderId}/served`, { method: "POST" }))} busy={busy} />
+            )}
           </View>
         )}
 
@@ -101,8 +118,9 @@ export function OrderScreen({ outletId, target, onBack }: { outletId: string; ta
           <ItemRow
             key={i.id}
             i={i}
+            kitchenScreen={screen}
             onServe={() => run(async () => { await api(`/kds/items/${i.id}`, { method: "PATCH", body: { status: "served" } }); await loadOrder(); })}
-            onReject={() => run(() => api(`/orders/${orderId}/items/${i.id}/void`, { method: "POST", body: { reason: "Rejected by waiter" } }))}
+            onReject={() => run(() => api(`/orders/${orderId}/items/${i.id}/void`, { method: "POST", body: { reason: "Cancelled by waiter" } }))}
           />
         ))}
 
@@ -113,6 +131,7 @@ export function OrderScreen({ outletId, target, onBack }: { outletId: string; ta
               <View key={l.key} style={st.cartRow}>
                 <View style={{ flex: 1 }}>
                   <Text style={st.itemName}>{l.item.name}{l.variant ? ` · ${l.variant.name}` : ""}</Text>
+                  {l.combo && <Text style={st.muted}>{l.combo.flatMap((g) => g.options.map((o) => o.name)).join(", ")}</Text>}
                   {l.addons.length > 0 && <Text style={st.muted}>+ {l.addons.map((a) => a.name).join(", ")}</Text>}
                   <TextInput
                     placeholder="Note for kitchen"
@@ -126,6 +145,25 @@ export function OrderScreen({ outletId, target, onBack }: { outletId: string; ta
                 <Stepper value={l.qty} onChange={(n) => setCart((c) => (n === 0 ? c.filter((x) => x.key !== l.key) : c.map((x) => (x.key === l.key ? { ...x, qty: n } : x))))} />
               </View>
             ))}
+            {suggestions.length > 0 && (
+              <View style={st.suggest}>
+                <Text style={st.muted}>Suggest to the table</Text>
+                <View style={st.suggestRow}>
+                  {suggestions.map((s) => (
+                    <Pressable
+                      key={s.item.id}
+                      accessibilityLabel={`Add ${s.item.name}`}
+                      onPress={() => (needsOptions(s.item) ? setUpsellChoosing(s) : addUpsell(s.item, s.upsellOf))}
+                      style={[st.suggestChip, { borderColor: theme.brand + "66" }]}
+                    >
+                      <FoodDot type={s.item.food_type} />
+                      <Text style={{ color: colors.ink, fontWeight: "600", fontSize: 13 }}>+ {s.item.name}</Text>
+                      <Text style={st.muted}>{inr(s.item.variants[0]?.price ?? s.item.price)}</Text>
+                    </Pressable>
+                  ))}
+                </View>
+              </View>
+            )}
           </View>
         )}
 
@@ -148,12 +186,18 @@ export function OrderScreen({ outletId, target, onBack }: { outletId: string; ta
         ) : isOpen ? (
           <View style={{ flexDirection: "row", gap: 10 }}>
             <Button title="+ Add items" variant="secondary" onPress={() => setPicking(true)} style={{ flex: 1 }} />
-            {order && live.length > 0 && pending.length === 0 && (
-              <Button title="Print bill" onPress={() => run(() => api(`/orders/${orderId}/bill`, { method: "POST" }))} busy={busy} style={{ flex: 1 }} />
-            )}
+            {order && live.length > 0 && (order.bill_requested ? (
+              <View style={{ flex: 1, justifyContent: "center" }}>
+                <Text style={{ textAlign: "center", color: colors.amber, fontWeight: "600" }}>Bill requested</Text>
+                <Text style={[st.muted, { textAlign: "center", fontSize: 12 }]}>The counter will print it</Text>
+              </View>
+            ) : (
+              // The waiter asks; the counter prints the bill and takes payment.
+              <Button title="Request bill" onPress={() => run(() => api(`/orders/${orderId}/request-bill`, { method: "POST" }))} busy={busy} style={{ flex: 1 }} />
+            ))}
           </View>
         ) : (
-          <Text style={[st.muted, { textAlign: "center" }]}>Bill printed · the cashier collects payment</Text>
+          <Text style={[st.muted, { textAlign: "center" }]}>Bill printed · the counter collects payment</Text>
         )}
       </View>
 
@@ -163,25 +207,32 @@ export function OrderScreen({ outletId, target, onBack }: { outletId: string; ta
         onClose={() => setPicking(false)}
         onAdd={(l) => setCart((c) => [...c, l])}
       />
+      <OptionsModal
+        item={upsellChoosing?.item ?? null}
+        onClose={() => setUpsellChoosing(null)}
+        onAdd={(v, a, combo) => { if (upsellChoosing) addUpsell(upsellChoosing.item, upsellChoosing.upsellOf, v, a, combo); setUpsellChoosing(null); }}
+      />
     </View>
   );
 }
 
-function ItemRow({ i, onServe, onReject }: { i: OrderItem; onServe: () => void; onReject: () => void }) {
+function ItemRow({ i, kitchenScreen, onServe, onReject }: { i: OrderItem; kitchenScreen: boolean; onServe: () => void; onReject: () => void }) {
   const s = STATUS[i.status] ?? STATUS.new;
   return (
     <View style={st.itemRow}>
       <View style={{ paddingTop: 3 }}><FoodDot type={i.food_type} /></View>
       <View style={{ flex: 1 }}>
         <Text style={st.itemName}>{i.qty} × {i.name}{i.variant_name ? ` · ${i.variant_name}` : ""}</Text>
+        {i.combo && i.combo.length > 0 && <Text style={st.muted}>{comboText(i.combo)}</Text>}
         {i.addons.length > 0 && <Text style={st.muted}>+ {i.addons.map((a) => a.name).join(", ")}</Text>}
         {i.notes ? <Text style={[st.muted, { fontStyle: "italic" }]}>“{i.notes}”</Text> : null}
         <Text style={{ color: s.color, fontSize: 12, fontWeight: "600", marginTop: 3 }}>{s.label}{i.kot_no ? ` · KOT ${i.kot_no}` : ""}</Text>
       </View>
       <View style={{ alignItems: "flex-end", gap: 6 }}>
         <Text style={{ color: colors.ink }}>{inr(itemTotal(i))}</Text>
-        {(i.status === "ready" || i.status === "new" || i.status === "preparing") && <Pressable onPress={onServe} style={st.pill}><Text style={st.pillText}>Served</Text></Pressable>}
-        {i.status === "pending" && <Pressable onPress={onReject}><Text style={{ color: colors.red, fontSize: 13 }}>Reject</Text></Pressable>}
+        {(i.status === "ready" || (!kitchenScreen && (i.status === "new" || i.status === "preparing"))) && <Pressable onPress={onServe} style={st.pill}><Text style={st.pillText}>Served</Text></Pressable>}
+        {/* Not started in the kitchen yet: the waiter can still cancel it (e.g. a guest's QR mistake). */}
+        {i.status === "new" && <Pressable onPress={onReject}><Text style={{ color: colors.red, fontSize: 13 }}>Cancel</Text></Pressable>}
       </View>
     </View>
   );
@@ -211,27 +262,24 @@ function MenuPicker({ visible, menu, onClose, onAdd }: { visible: boolean; menu:
   const [q, setQ] = useState("");
   const [cat, setCat] = useState("all");
   const [choosing, setChoosing] = useState<MenuItem | null>(null);
-  const [variant, setVariant] = useState<MenuVariant | null>(null);
-  const [addons, setAddons] = useState<MenuAddon[]>([]);
   const [added, setAdded] = useState(0);
 
+  // Categories outside their serving hours (e.g. Breakfast after 11:00) stay listed but can't be ordered.
+  const closed = useMemo(() => new Map(menu.filter((c) => !c.open_now).map((c) => [c.id, c.available_from ? `${c.available_from}–${c.available_to}` : ""])), [menu]);
   const items = useMemo(() => {
     const query = q.trim().toLowerCase();
     return menu.flatMap((c) => c.items).filter((i) => i.is_active && (cat === "all" || i.category_id === cat) && (!query || i.name.toLowerCase().includes(query)));
   }, [menu, q, cat]);
 
-  const add = (item: MenuItem, v: MenuVariant | null, a: MenuAddon[]) => {
-    onAdd({ key: `m${++seq}`, item, variant: v, addons: a, qty: 1, notes: "" });
+  const add = (item: MenuItem, v: MenuVariant | null, a: MenuAddon[], combo?: CartLine["combo"]) => {
+    onAdd({ key: `m${++seq}`, item, variant: v, addons: a, qty: 1, notes: "", combo });
     setAdded((n) => n + 1);
   };
 
   function pick(item: MenuItem) {
-    if (!item.is_available) return;
-    if (item.variants.length || item.addons.length) {
-      setChoosing(item);
-      setVariant(item.variants[0] ?? null);
-      setAddons([]);
-    } else add(item, null, []);
+    if (!item.is_available || closed.has(item.category_id)) return;
+    if (needsOptions(item)) setChoosing(item);
+    else add(item, null, []);
   }
 
   return (
@@ -253,44 +301,99 @@ function MenuPicker({ visible, menu, onClose, onAdd }: { visible: boolean; menu:
         </View>
         <ScrollView contentContainerStyle={{ paddingHorizontal: 12, paddingBottom: 40, gap: 8 }}>
           {items.map((i) => (
-            <Pressable key={i.id} onPress={() => pick(i)} disabled={!i.is_available} style={({ pressed }) => [st.menuItem, !i.is_available && { opacity: 0.45 }, pressed && { borderColor: colors.brand }]}>
-              <FoodDot type={i.food_type} />
+            <Pressable key={i.id} onPress={() => pick(i)} disabled={!i.is_available || closed.has(i.category_id)} style={({ pressed }) => [st.menuItem, (!i.is_available || closed.has(i.category_id)) && { opacity: 0.45 }, pressed && { borderColor: colors.brand }]}>
+              {i.photo_url ? <Image source={{ uri: API_URL + i.photo_url }} style={st.thumb} accessibilityIgnoresInvertColors /> : <FoodDot type={i.food_type} />}
               <View style={{ flex: 1 }}>
-                <Text style={st.itemName}>{i.name}</Text>
-                <Text style={st.muted}>{!i.is_available ? "Sold out" : i.variants.length ? i.variants.map((v) => v.name).join(" / ") : i.addons.length ? "Add-ons" : ""}</Text>
+                <Text style={st.itemName}>{i.name}{i.spice_level ? " " + "🌶".repeat(i.spice_level) : ""}</Text>
+                {i.allergens?.length ? <Text style={st.allergen}>Contains {i.allergens.map(allergenLabel).join(", ").toLowerCase()}</Text> : null}
+                <Text style={st.muted}>{closed.has(i.category_id) ? `Not served now${closed.get(i.category_id) ? " · " + closed.get(i.category_id) : ""}` : !i.is_available ? "Sold out" : i.is_combo ? `Combo · ${i.combo_groups?.map((g) => g.name).join(" + ")}` : i.variants.length ? i.variants.map((v) => v.name).join(" / ") : i.addons.length ? "Add-ons" : ""}</Text>
               </View>
               <Text style={{ color: colors.ink }}>{inr(i.variants.length ? Math.min(...i.variants.map((v) => Number(v.price))) : i.price)}</Text>
             </Pressable>
           ))}
         </ScrollView>
 
-        <Modal visible={!!choosing} transparent animationType="fade" onRequestClose={() => setChoosing(null)}>
-          <Pressable style={st.backdrop} onPress={() => setChoosing(null)}>
-            <Pressable style={st.sheet} onPress={() => {}}>
-              <Text style={[st.title, { marginBottom: 12 }]}>{choosing?.name}</Text>
-              {choosing?.variants.map((v) => (
-                <Pressable key={v.id} onPress={() => setVariant(v)} style={[st.option, variant?.id === v.id && st.optionOn]}>
-                  <Text style={{ color: colors.ink }}>{v.name}</Text><Text style={{ color: colors.ink }}>{inr(v.price)}</Text>
-                </Pressable>
-              ))}
-              {choosing?.addons.map((a) => {
-                const on = addons.some((x) => x.id === a.id);
-                return (
-                  <Pressable key={a.id} onPress={() => setAddons((s) => (on ? s.filter((x) => x.id !== a.id) : [...s, a]))} style={[st.option, on && st.optionOn]}>
-                    <Text style={{ color: colors.ink }}>{on ? "☑" : "☐"} {a.name}</Text><Text style={{ color: colors.ink }}>+ {inr(a.price)}</Text>
-                  </Pressable>
-                );
-              })}
-              <Button title="Add" onPress={() => { if (choosing) add(choosing, variant, addons); setChoosing(null); }} style={{ marginTop: 10 }} />
-            </Pressable>
-          </Pressable>
-        </Modal>
+        <OptionsModal item={choosing} onClose={() => setChoosing(null)} onAdd={(v, a, combo) => { if (choosing) add(choosing, v, a, combo); setChoosing(null); }} />
       </View>
     </Modal>
   );
 }
 
+/** Pick a size, add-ons, or a combo's dishes for one dish. */
+function OptionsModal({ item, onClose, onAdd }: {
+  item: MenuItem | null; onClose: () => void; onAdd: (v: MenuVariant | null, a: MenuAddon[], combo?: CartLine["combo"]) => void;
+}) {
+  const [variant, setVariant] = useState<MenuVariant | null>(null);
+  const [addons, setAddons] = useState<MenuAddon[]>([]);
+  const [picks, setPicks] = useState<Record<string, ComboOption[]>>({});
+  const groups = item?.combo_groups ?? [];
+  useEffect(() => {
+    setVariant(item?.variants[0] ?? null);
+    setAddons([]);
+    setPicks(Object.fromEntries((item?.combo_groups ?? []).map((g) => [g.id, isFixedGroup(g) ? [g.options[0]] : []])));
+  }, [item]);
+  const missing = groups.find((g) => (picks[g.id]?.length ?? 0) < g.min);
+  const toggle = (gid: string, max: number, o: ComboOption) => setPicks((p) => {
+    const cur = p[gid] ?? [];
+    if (cur.some((x) => x.item_id === o.item_id)) return { ...p, [gid]: cur.filter((x) => x.item_id !== o.item_id) };
+    if (max === 1) return { ...p, [gid]: [o] };
+    return cur.length >= max ? p : { ...p, [gid]: [...cur, o] };
+  });
+  return (
+    <Modal visible={!!item} transparent animationType="fade" onRequestClose={onClose}>
+      <Pressable style={st.backdrop} onPress={onClose}>
+        <Pressable style={st.sheet} onPress={() => {}}>
+          <Text style={[st.title, { marginBottom: 12 }]}>{item?.name}</Text>
+          <ScrollView style={{ maxHeight: 420 }}>
+          {groups.map((g) => isFixedGroup(g) ? (
+            <Text key={g.id} style={[st.muted, { marginBottom: 8 }]}>{g.name}: {g.options[0].name} (included)</Text>
+          ) : (
+            <View key={g.id} style={{ marginBottom: 6 }}>
+              <Text style={{ fontWeight: "600", color: colors.ink, marginBottom: 6 }}>
+                {g.name} <Text style={st.muted}>· {g.min === g.max ? `pick ${g.max}` : g.min === 0 ? `up to ${g.max}` : `pick ${g.min}–${g.max}`}</Text>
+              </Text>
+              {g.options.map((o) => {
+                const on = (picks[g.id] ?? []).some((x) => x.item_id === o.item_id);
+                return (
+                  <Pressable key={o.item_id} disabled={!o.is_available} onPress={() => toggle(g.id, g.max, o)}
+                    style={[st.option, on && st.optionOn, !o.is_available && { opacity: 0.45 }]}>
+                    <Text style={{ color: colors.ink }}>{g.max === 1 ? (on ? "◉" : "○") : on ? "☑" : "☐"} {o.name}</Text>
+                    <Text style={st.muted}>{!o.is_available ? "Sold out" : Number(o.extra_price) ? `+ ${inr(o.extra_price)}` : ""}</Text>
+                  </Pressable>
+                );
+              })}
+            </View>
+          ))}
+          {item?.variants.map((v) => (
+            <Pressable key={v.id} onPress={() => setVariant(v)} style={[st.option, variant?.id === v.id && st.optionOn]}>
+              <Text style={{ color: colors.ink }}>{v.name}</Text><Text style={{ color: colors.ink }}>{inr(v.price)}</Text>
+            </Pressable>
+          ))}
+          {item?.addons.map((a) => {
+            const on = addons.some((x) => x.id === a.id);
+            return (
+              <Pressable key={a.id} onPress={() => setAddons((s) => (on ? s.filter((x) => x.id !== a.id) : [...s, a]))} style={[st.option, on && st.optionOn]}>
+                <Text style={{ color: colors.ink }}>{on ? "☑" : "☐"} {a.name}</Text><Text style={{ color: colors.ink }}>+ {inr(a.price)}</Text>
+              </Pressable>
+            );
+          })}
+          </ScrollView>
+          <Button
+            title={missing ? `Choose ${missing.name.toLowerCase()}` : "Add"}
+            disabled={!!missing}
+            onPress={() => onAdd(variant, addons, groups.length ? groups.map((g) => ({ groupId: g.id, options: picks[g.id] ?? [] })) : undefined)}
+            style={{ marginTop: 10 }}
+          />
+        </Pressable>
+      </Pressable>
+    </Modal>
+  );
+}
+
 const st = StyleSheet.create({
+  suggest: { marginTop: 8, paddingTop: 8, borderTopWidth: 1, borderColor: "#fed7aa" },
+  suggestRow: { flexDirection: "row", flexWrap: "wrap", gap: 8, marginTop: 6 },
+  suggestChip: { flexDirection: "row", alignItems: "center", gap: 6, backgroundColor: "#fff", borderWidth: 1, borderRadius: 999, paddingHorizontal: 12, paddingVertical: 8 },
   header: { flexDirection: "row", justifyContent: "space-between", alignItems: "center", paddingHorizontal: 12, paddingVertical: 10, backgroundColor: "#fff", borderBottomWidth: 1, borderColor: colors.line },
   title: { fontSize: 18, fontWeight: "700", color: colors.ink },
   muted: { color: colors.muted, fontSize: 13 },
@@ -310,6 +413,8 @@ const st = StyleSheet.create({
   footer: { position: "absolute", left: 0, right: 0, bottom: 0, padding: 12, paddingBottom: 20, backgroundColor: "#fff", borderTopWidth: 1, borderColor: colors.line },
   search: { borderWidth: 1, borderColor: "#d6d3d1", borderRadius: 10, paddingHorizontal: 12, paddingVertical: 10, backgroundColor: "#fff", fontSize: 15, color: colors.ink },
   chip: { paddingHorizontal: 14, paddingVertical: 7, borderRadius: 999, borderWidth: 1, borderColor: colors.line, backgroundColor: "#fff" },
+  thumb: { width: 44, height: 44, borderRadius: 8 },
+  allergen: { color: "#b45309", fontSize: 12, marginTop: 1 },
   menuItem: { flexDirection: "row", alignItems: "center", gap: 10, backgroundColor: "#fff", borderRadius: 12, borderWidth: 1, borderColor: colors.line, padding: 14 },
   backdrop: { flex: 1, backgroundColor: "rgba(0,0,0,0.4)", justifyContent: "flex-end" },
   sheet: { backgroundColor: "#fff", borderTopLeftRadius: 20, borderTopRightRadius: 20, padding: 20, paddingBottom: 32 },

@@ -51,7 +51,7 @@ try {
     auth_user_by_pin(uuid, text), auth_touch_login(uuid), public_table_by_token(text), payment_tenant_by_provider_order(text),
     public_restaurant_by_slug(text), public_branding_by_slug(text), tenant_entitlements(uuid),
     desktop_device_activate(text, text, text), desktop_device_by_token(text),
-    auth_user_by_staff_code(text), desktop_device_info(text) to ros_app`);
+    auth_user_by_staff_code(text), desktop_device_info(text), public_menu_photo(uuid) to ros_app`);
   await client.query("grant usage, select on sequence tenant_no_seq to ros_app");
   console.log("migrations up to date");
 } finally {

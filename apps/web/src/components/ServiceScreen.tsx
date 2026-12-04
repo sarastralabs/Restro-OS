@@ -25,6 +25,7 @@ export function ServiceScreen({ user, mode }: { user: SessionUser; mode: "pos" |
   const [error, setError] = useState<string | null>(null);
   const [showDay, setShowDay] = useState(false);
   const canDayClose = (user.permissions as string[]).some((p) => p === "day.close" || p === "cash.manage");
+  const [staleDay, setStaleDay] = useState<{ day: string; days: number } | null>(null);
   const lastRequests = useRef<number>(0);
 
   const loadFloor = useCallback(async () => {
@@ -51,10 +52,23 @@ export function ServiceScreen({ user, mode }: { user: SessionUser; mode: "pos" |
 
   useEffect(() => { loadFloor(); loadMenu(); }, [loadFloor, loadMenu]);
 
+  // A business day nobody closed keeps taking new bills on its old date; warn the counter.
+  const loadStale = useCallback(async () => {
+    if (!outletId || mode !== "pos" || !canDayClose) return;
+    try {
+      const d = await api<{ day: { day: string } | null; staleDays?: number }>(`/day/current?outletId=${outletId}`);
+      setStaleDay(d.day && (d.staleDays ?? 0) > 0 ? { day: d.day.day, days: d.staleDays! } : null);
+    } catch {
+      setStaleDay(null);
+    }
+  }, [outletId, mode, canDayClose]);
+  useEffect(() => { loadStale(); }, [loadStale]);
+
   useLive((e) => {
     if (e.outletId && e.outletId !== outletId) return;
     if (e.kind === "menu") loadMenu();
     loadFloor();
+    loadStale();
     setRefreshKey((k) => k + 1);
   });
 
@@ -107,6 +121,13 @@ export function ServiceScreen({ user, mode }: { user: SessionUser; mode: "pos" |
       </div>
 
       <ErrorNote message={error} />
+
+      {staleDay && (
+        <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl bg-amber-50 px-4 py-3 text-sm text-amber-900 ring-1 ring-amber-200" role="alert">
+          <span>Business day <b>{staleDay.day}</b> is still open from {staleDay.days} day{staleDay.days === 1 ? "" : "s"} ago, so new bills are counted on it. Close it to start a fresh day.</span>
+          <Button variant="secondary" onClick={() => setShowDay(true)}>Close it</Button>
+        </div>
+      )}
 
       {requests.length > 0 && (
         <div className="space-y-2">

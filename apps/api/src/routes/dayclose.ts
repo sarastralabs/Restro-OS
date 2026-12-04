@@ -5,9 +5,9 @@ import { z } from "zod";
 import { withContext, type Tx } from "../db.ts";
 import { assertOutlet, can, requireAuth, requireTenantUser } from "../lib/auth.ts";
 import { audit } from "../lib/audit.ts";
-import { computeDayTotals, computeShiftExpected, ensureOpenDay, getOpenDay, listBlockingOrders } from "../lib/dayclose.ts";
+import { computeDayTotals, computeShiftExpected, ensureOpenDay, getOpenDay, listBlockingOrders, staleDaysOf } from "../lib/dayclose.ts";
 import { requireFeature } from "../lib/entitlements.ts";
-import { badRequest, conflict, forbidden, notFound, unauthorized } from "../lib/http.ts";
+import { badRequest, conflict, forbidden, HttpError, notFound, unauthorized } from "../lib/http.ts";
 import type { Permission } from "@ros/shared";
 
 export const dayRouter = Router();
@@ -26,9 +26,39 @@ function requireAny(...perms: Permission[]) {
 }
 
 /** Day columns with the business date as text (a plain date column would be shifted by time zones in JSON). */
-const DAY_COLS = "id, tenant_id, outlet_id, day::text as day, status, opening_float, opened_at, opened_by, closed_at, closed_by, expected, counted, cash_expected, cash_counted, cash_difference, notes, reopened_count";
+const DAY_COLS = "id, tenant_id, outlet_id, day::text as day, status, opening_float, opened_at, opened_by, closed_at, closed_by, expected, counted, cash_expected, cash_counted, cash_difference, cash_tolerance, notes, reopened_count";
 
 const outletQuery = z.object({ outletId: z.string().uuid() });
+
+/** The outlet's allowed cash difference. */
+async function toleranceOf(tx: Tx, outletId: string): Promise<number> {
+  return Number((await tx.query("select cash_tolerance from outlets where id = $1", [outletId])).rows[0]?.cash_tolerance ?? 0);
+}
+
+/** A count further from the system than the allowed difference must come with a note. */
+function needsVarianceNote(difference: number, tolerance: number, notes: string | undefined) {
+  return Math.abs(difference) > tolerance && !notes?.trim();
+}
+
+/** The refusal for an unexplained count. The amount is not revealed, so the count stays blind. */
+const varianceNoteRequired = () =>
+  new HttpError(409, "Your count is outside the allowed difference. Recount, or add a note explaining it and submit again.", "variance_note_required");
+
+/**
+ * Records a refused count. Each refusal says whether a guess was within the allowed difference, so repeated
+ * tries could home in on the expected cash; every one is logged and counted on the day-end report.
+ */
+async function auditRefusedCount(tx: Tx, req: Request, outletId: string, dayId: string, stage: "handover" | "close", counted: number, expected: number) {
+  await audit(tx, req, { action: "day.count_refused", entity: "business_day", entityId: dayId, outletId,
+    meta: { stage, counted, expected, difference: round2(counted - expected) } });
+}
+
+/** Sales figures of an open day, with money hidden from people who cannot see reports (they could work out the expected cash from them). */
+function blindSales<T extends Record<string, unknown>>(sales: T): T {
+  const hidden: Record<string, unknown> = { ...sales };
+  for (const k of ["gross_sales", "discounts", "service_charge", "tax", "round_off", "net_sales", "tips"]) hidden[k] = null;
+  return hidden as T;
+}
 
 async function openShift(tx: Tx, dayId: string) {
   return (await tx.query("select * from cash_shifts where business_day_id = $1 and ended_at is null", [dayId])).rows[0] ?? null;
@@ -58,7 +88,14 @@ dayRouter.get("/current", requireAny("cash.manage", "day.close"), async (req, re
     const open = await getOpenDay(tx, outletId);
     if (!open) return { outlet, day: null };
     const day = (await tx.query(`select ${DAY_COLS} from business_days where id = $1`, [open.id])).rows[0];
-    return { outlet, day, ...(await dayView(tx, day)), blocking: await listBlockingOrders(tx, outletId) };
+    const view = await dayView(tx, day);
+    const staleDays = await staleDaysOf(tx, outletId);
+    const blocking = await listBlockingOrders(tx, outletId);
+    // Counting is blind: people who cannot see reports never receive what the drawer should hold.
+    if (!can(auth, "reports.view")) {
+      return { outlet, day, ...view, shiftExpected: null, totals: { ...view.totals, cashExpected: null, byMethod: { ...view.totals.byMethod, cash: null } }, blocking, staleDays };
+    }
+    return { outlet, day, ...view, blocking, staleDays };
   });
   res.json(data);
 });
@@ -123,6 +160,10 @@ dayRouter.post("/handover", requireAny("cash.manage"), async (req, res) => {
     if (!shift) throw conflict("No shift is running.");
     const expected = await computeShiftExpected(tx, shift.id);
     const difference = round2(input.countedCash - expected);
+    if (needsVarianceNote(difference, await toleranceOf(tx, input.outletId), input.notes)) {
+      await auditRefusedCount(tx, req, input.outletId, day.id, "handover", input.countedCash, expected);
+      return { refused: true as const };
+    }
     const ended = (await tx.query(
       `update cash_shifts set ended_at = now(), ended_by = $2, expected_cash = $3, counted_cash = $4, difference = $5,
               handed_over_to = $6, notes = $7 where id = $1 returning *`,
@@ -135,9 +176,10 @@ dayRouter.post("/handover", requireAny("cash.manage"), async (req, res) => {
     )).rows[0];
     await audit(tx, req, { action: "day.handover", entity: "cash_shift", entityId: shift.id, outletId: input.outletId,
       meta: { from: shift.cashier_name, to: input.nextCashierName, expected, counted: input.countedCash, difference } });
-    return { ended, next };
+    return { refused: false as const, ended, next };
   });
-  res.json(result);
+  if (result.refused) throw varianceNoteRequired();
+  res.json({ ended: result.ended, next: result.next });
 });
 
 const closeSchema = outletQuery.extend({
@@ -156,9 +198,15 @@ dayRouter.post("/close", requireAny("day.close"), async (req, res) => {
     if (!open) throw conflict("There is no open business day to close.");
     await tx.query("select 1 from business_days where id = $1 for update", [open.id]);
     const blocking = await listBlockingOrders(tx, input.outletId);
-    if (blocking.length) return { blocking, day: null, totals: null };
+    if (blocking.length) return { refused: false, blocking, day: null, totals: null };
 
     const totals = await computeDayTotals(tx, open.id);
+    const difference = round2(input.counted.cash - totals.cashExpected);
+    const tolerance = await toleranceOf(tx, input.outletId);
+    if (needsVarianceNote(difference, tolerance, input.notes)) {
+      await auditRefusedCount(tx, req, input.outletId, open.id, "close", input.counted.cash, totals.cashExpected);
+      return { refused: true, blocking: null, day: null, totals: null };
+    }
     // The running shift ends with the final count.
     const shift = await openShift(tx, open.id);
     if (shift) {
@@ -168,16 +216,16 @@ dayRouter.post("/close", requireAny("day.close"), async (req, res) => {
         [shift.id, auth.id, expected, input.counted.cash, round2(input.counted.cash - expected)],
       );
     }
-    const difference = round2(input.counted.cash - totals.cashExpected);
     const closed = (await tx.query(
       `update business_days set status = 'closed', closed_at = now(), closed_by = $2, expected = $3, counted = $4,
-              cash_expected = $5, cash_counted = $6, cash_difference = $7, notes = $8 where id = $1 returning ${DAY_COLS}`,
-      [open.id, auth.id, JSON.stringify(totals.byMethod), JSON.stringify(input.counted), totals.cashExpected, input.counted.cash, difference, input.notes ?? null],
+              cash_expected = $5, cash_counted = $6, cash_difference = $7, notes = $8, cash_tolerance = $9 where id = $1 returning ${DAY_COLS}`,
+      [open.id, auth.id, JSON.stringify(totals.byMethod), JSON.stringify(input.counted), totals.cashExpected, input.counted.cash, difference, input.notes ?? null, tolerance],
     )).rows[0];
     await audit(tx, req, { action: "day.close", entity: "business_day", entityId: open.id, outletId: input.outletId,
-      meta: { day: open.day, cashExpected: totals.cashExpected, cashCounted: input.counted.cash, difference } });
-    return { blocking: null, day: closed, totals };
+      meta: { day: open.day, cashExpected: totals.cashExpected, cashCounted: input.counted.cash, difference, tolerance, outsideTolerance: Math.abs(difference) > tolerance } });
+    return { refused: false, blocking: null, day: closed, totals };
   });
+  if (outcome.refused) throw varianceNoteRequired();
   if (outcome.blocking) {
     const { blocking } = outcome;
     return res.status(409).json({
@@ -187,6 +235,29 @@ dayRouter.post("/close", requireAny("day.close"), async (req, res) => {
     });
   }
   res.json({ day: outcome.day, totals: outcome.totals });
+});
+
+/** The outlet's allowed cash difference. */
+dayRouter.get("/settings", requireAny("cash.manage", "day.close", "reports.view"), async (req, res) => {
+  const { outletId } = outletQuery.parse(req.query);
+  const auth = req.auth!;
+  assertOutlet(auth, outletId);
+  const cashTolerance = await withContext(auth.db, (tx) => toleranceOf(tx, outletId));
+  res.json({ cashTolerance });
+});
+
+/** Owner only: how far a cash count may be from the system before the closer must add a note. */
+dayRouter.put("/settings", requireAny("settings.manage"), async (req, res) => {
+  const input = outletQuery.extend({ cashTolerance: z.number().min(0).max(100_000) }).parse(req.body);
+  const auth = req.auth!;
+  assertOutlet(auth, input.outletId);
+  await withContext(auth.db, async (tx) => {
+    const before = await toleranceOf(tx, input.outletId);
+    await tx.query("update outlets set cash_tolerance = $2 where id = $1", [input.outletId, round2(input.cashTolerance)]);
+    await audit(tx, req, { action: "day.settings", entity: "outlet", entityId: input.outletId, outletId: input.outletId,
+      meta: { cashTolerance: round2(input.cashTolerance), was: before } });
+  });
+  res.json({ cashTolerance: round2(input.cashTolerance) });
 });
 
 /** Owner only: reopens the latest closed day. Needs a reason and is audited. */
@@ -220,14 +291,23 @@ dayRouter.get("/", requireAny("day.close", "reports.view"), async (req, res) => 
   assertOutlet(auth, q.outletId);
   const days = await withContext(auth.db, async (tx) =>
     (await tx.query(
-      `select b.id, b.day::text as day, b.status, b.opened_at, b.closed_at, b.opening_float, b.cash_expected, b.cash_counted, b.cash_difference,
+      // A reopened day still holds the figures of its last close; they are out of date until it closes again
+      // (the day.close audit entry keeps them), so they are shown for closed days only.
+      `select b.id, b.day::text as day, b.status, b.opened_at, b.closed_at, b.opening_float,
+              case when b.status = 'closed' then b.cash_expected end as cash_expected,
+              case when b.status = 'closed' then b.cash_counted end as cash_counted,
+              case when b.status = 'closed' then b.cash_difference end as cash_difference,
+              b.cash_tolerance,
+              case when b.status = 'open' then greatest(0, ((now() at time zone o2.timezone)::date - b.day))::int else 0 end as stale_days,
               b.reopened_count, u.name as closed_by_name,
               (select count(*) from orders o where o.outlet_id = b.outlet_id and o.business_day = b.day and o.status = 'paid')::int as orders,
               (select coalesce(sum(o.total), 0) from orders o where o.outlet_id = b.outlet_id and o.business_day = b.day and o.status = 'paid') as sales
-         from business_days b left join users u on u.id = b.closed_by
+         from business_days b join outlets o2 on o2.id = b.outlet_id left join users u on u.id = b.closed_by
         where b.outlet_id = $1 order by b.day desc limit $2`,
       [q.outletId, q.limit],
     )).rows);
+  // Counting is blind: an open day's sales would give away the expected cash.
+  if (!can(auth, "reports.view")) for (const d of days) if (d.status === "open") d.sales = null;
   res.json({ days });
 });
 
@@ -270,6 +350,10 @@ dayRouter.get("/:id/report", requireAny("day.close", "reports.view"), async (req
         where o.outlet_id = $1 and o.business_day = $2::date and oi.status = 'void' and oi.kot_id is not null order by oi.updated_at`,
       scope,
     )).rows;
+    const refusedCounts = (await tx.query(
+      "select count(*)::int as n from audit_logs where entity_id = $1 and action = 'day.count_refused'",
+      [day.id],
+    )).rows[0].n as number;
     const lateAfterClose = (await tx.query(
       `select count(*)::int as n from audit_logs where outlet_id = $1 and action = 'order.payment_after_day_close' and created_at >= $2`,
       [day.outlet_id, day.closed_at ?? day.opened_at],
@@ -278,10 +362,16 @@ dayRouter.get("/:id/report", requireAny("day.close", "reports.view"), async (req
     const live = await computeDayTotals(tx, day.id);
     const view = await dayView(tx, day);
     const { day_text, ...rest } = day;
+    // Counting is blind: an open day's expected cash is hidden from people who cannot see reports.
+    const hideCash = day.status === "open" && !can(auth, "reports.view");
+    const shownTotals = hideCash ? { ...live, cashExpected: null, byMethod: { ...live.byMethod, cash: null } } : live;
     return {
       day: { ...rest, day: day_text },
-      sales, byType, voids,
-      totals: live,
+      sales: hideCash ? blindSales(sales) : sales,
+      byType: hideCash ? byType.map((t) => ({ ...t, sales: null })) : byType,
+      voids,
+      totals: shownTotals,
+      refusedCounts,
       frozen: day.status === "closed" ? { expected: day.expected, counted: day.counted } : null,
       shifts: view.shifts,
       entries: view.entries,

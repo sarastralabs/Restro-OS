@@ -6,6 +6,7 @@ import type { AddressInfo } from "node:net";
 import { after, before, describe, it } from "node:test";
 import { createApp } from "../src/app.ts";
 import { pool, withContext } from "../src/db.ts";
+import { ensureOpenDay } from "../src/lib/dayclose.ts";
 import { capturePayment } from "../src/lib/payments.ts";
 
 let base = "";
@@ -61,6 +62,8 @@ async function billedOrder(qty = 1) {
 const pay = (orderId: string, method: "cash" | "upi" | "card", amount: number) =>
   call(`/orders/${orderId}/payments`, { method: "POST", token: owner, body: { method, amount } });
 
+const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
+
 const current = () => call(`/day/current?outletId=${outletId}`, { token: owner });
 
 before(async () => {
@@ -92,6 +95,8 @@ after(async () => {
   await resetOutlet();
   await withContext(SUPER, (tx) => tx.query("delete from user_outlets where user_id = $1 and outlet_id = $2", [managerId, outletId]));
   await call(`/admin/tenants/${spiceId}/overrides`, { method: "PUT", token: admin, body: { features: { day_close: null } } });
+  await call("/day/settings", { method: "PUT", token: owner, body: { outletId, cashTolerance: 50 } });
+  await call("/roles/manager", { method: "PUT", token: owner, body: { reset: true } });
   server.close();
   await pool.end();
 });
@@ -292,9 +297,18 @@ describe("permissions", () => {
   });
 
   it("a manager can close the day (day.close) and the reopen is audited with its reason", async () => {
+    // The day was reopened in the test before: its last close's figures are out of date and are not listed.
+    const reopened = (await call(`/day?outletId=${outletId}`, { token: owner })).body.days.find((d: { id: string }) => d.id === closedDayId);
+    assert.equal(reopened.status, "open");
+    assert.equal(reopened.cash_expected, null);
+    assert.equal(reopened.cash_counted, null);
+    assert.equal(reopened.cash_difference, null);
     const open = await billedOrder();
     assert.equal((await pay(open.id, "cash", open.total)).status, 200);
-    const closed = await call("/day/close", { method: "POST", token: manager, body: { outletId, counted: { cash: 5000 } } });
+    const noNote = await call("/day/close", { method: "POST", token: manager, body: { outletId, counted: { cash: 5000 } } });
+    assert.equal(noNote.status, 409, "a count far from the system needs a note");
+    assert.equal(noNote.body.code, "variance_note_required");
+    const closed = await call("/day/close", { method: "POST", token: manager, body: { outletId, counted: { cash: 5000 }, notes: "Counted twice, drawer was short" } });
     assert.equal(closed.status, 200, JSON.stringify(closed.body));
     const logs = await withContext(SUPER, async (tx) =>
       (await tx.query("select action, meta from audit_logs where entity_id = $1 and action in ('day.reopen', 'day.close') order by id", [closedDayId])).rows);
@@ -338,6 +352,134 @@ describe("midnight and the plan switch", () => {
 
     await call(`/admin/tenants/${spiceId}/overrides`, { method: "PUT", token: admin, body: { features: { day_close: null } } });
     assert.equal((await current()).status, 200, "back on once the switch returns to the plan");
+  });
+});
+
+describe("safeguards: blind count, allowed difference, forgotten days, close vs new orders", () => {
+  before(async () => {
+    await resetOutlet();
+    const o = await billedOrder();
+    assert.equal((await pay(o.id, "cash", o.total)).status, 200);
+    assert.equal((await call("/day/shifts", { method: "POST", token: owner, body: { outletId, cashierName: "Asha", openingFloat: 500 } })).status, 201);
+  });
+
+  it("the count is blind: people who cannot see reports never receive the expected cash", async () => {
+    // A manager role without reports.view stands in for a counter cashier.
+    const perms = ["outlets.view", "menu.view", "orders.take", "billing.collect", "cash.manage", "day.close"];
+    assert.equal((await call("/roles/manager", { method: "PUT", token: owner, body: { permissions: perms } })).status, 200);
+    try {
+      const blind = (await call(`/day/current?outletId=${outletId}`, { token: manager })).body;
+      assert.equal(blind.shiftExpected, null);
+      assert.equal(blind.totals.cashExpected, null);
+      assert.equal(blind.totals.byMethod.cash, null);
+      assert.equal(typeof blind.totals.byMethod.upi, "number", "UPI and card totals stay visible for slip checks");
+
+      const report = (await call(`/day/${blind.day.id}/report`, { token: manager })).body;
+      assert.equal(report.totals.cashExpected, null, "the live report of an open day is blind too");
+      assert.equal(report.totals.byMethod.cash, null);
+      // Net sales minus the UPI, card and online totals would give the cash away, so sales money is hidden too.
+      for (const k of ["gross_sales", "discounts", "service_charge", "tax", "round_off", "net_sales", "tips"]) {
+        assert.equal(report.sales[k], null, `sales.${k} is hidden`);
+      }
+      assert.equal(typeof report.sales.orders, "number", "order counts stay visible");
+      for (const t of report.byType) assert.equal(t.sales, null, "channel sales are hidden");
+      const list = (await call(`/day?outletId=${outletId}`, { token: manager })).body.days;
+      assert.equal(list.find((d: { status: string }) => d.status === "open").sales, null, "the day list hides the open day's sales");
+
+      const full = (await call(`/day/current?outletId=${outletId}`, { token: owner })).body;
+      assert.equal(typeof full.shiftExpected, "number", "the owner still sees it");
+      const fullReport = (await call(`/day/${blind.day.id}/report`, { token: owner })).body;
+      assert.ok(Number(fullReport.sales.net_sales) > 0, "the owner sees the open day's sales");
+    } finally {
+      await call("/roles/manager", { method: "PUT", token: owner, body: { reset: true } });
+    }
+  });
+
+  it("the allowed difference is owner-only and a count outside it needs a note", async () => {
+    assert.equal((await call("/day/settings", { method: "PUT", token: manager, body: { outletId, cashTolerance: 10 } })).status, 403);
+    assert.equal((await call("/day/settings", { method: "PUT", token: owner, body: { outletId, cashTolerance: -1 } })).status, 400);
+    assert.equal((await call("/day/settings", { method: "PUT", token: owner, body: { outletId, cashTolerance: 10 } })).status, 200);
+    assert.equal((await call(`/day/settings?outletId=${outletId}`, { token: manager })).body.cashTolerance, 10);
+
+    const expected = (await current()).body.shiftExpected as number;
+
+    // Within the limit: no note needed.
+    const within = await call("/day/handover", { method: "POST", token: owner, body: { outletId, countedCash: expected + 5, nextCashierName: "Ravi" } });
+    assert.equal(within.status, 200, JSON.stringify(within.body));
+    assert.equal(Number(within.body.ended.difference), 5);
+
+    // Outside the limit: refused without a note, and nothing changes.
+    const next = (await current()).body.shiftExpected as number;
+    const refused = await call("/day/handover", { method: "POST", token: owner, body: { outletId, countedCash: next + 30, nextCashierName: "Meena" } });
+    assert.equal(refused.status, 409);
+    assert.equal(refused.body.code, "variance_note_required");
+    assert.ok(!/\d/.test(refused.body.error), "the message does not reveal an amount");
+    assert.equal((await current()).body.shift.cashier_name, "Ravi", "the shift did not change");
+    // Each refusal tells whether a guess was close, so it is logged and counted on the day-end report.
+    const dayId = (await current()).body.day.id;
+    const log = await withContext(SUPER, async (tx) =>
+      (await tx.query("select meta from audit_logs where action = 'day.count_refused' and entity_id = $1", [dayId])).rows);
+    assert.equal(log.length, 1);
+    assert.equal(log[0].meta.stage, "handover");
+    assert.equal(Number(log[0].meta.counted), next + 30);
+    assert.equal((await call(`/day/${dayId}/report`, { token: owner })).body.refusedCounts, 1);
+    const accepted = await call("/day/handover", { method: "POST", token: owner, body: { outletId, countedCash: next + 30, nextCashierName: "Meena", notes: "Customer paid cash, change was short" } });
+    assert.equal(accepted.status, 200, JSON.stringify(accepted.body));
+  });
+
+  it("closing outside the limit needs a note; the limit in force at close is kept on the day", async () => {
+    const dayId = (await current()).body.day.id;
+    const expected = (await current()).body.shiftExpected as number;
+    const refused = await call("/day/close", { method: "POST", token: owner, body: { outletId, counted: { cash: expected - 200 } } });
+    assert.equal(refused.status, 409);
+    assert.equal(refused.body.code, "variance_note_required");
+    assert.equal((await current()).body.day.id, dayId, "still open");
+    assert.equal((await current()).body.shift.ended_at, null, "a refused close leaves the running shift alone");
+    assert.equal((await call(`/day/${dayId}/report`, { token: owner })).body.refusedCounts, 2, "the refused close is counted too");
+
+    const closed = await call("/day/close", { method: "POST", token: owner, body: { outletId, counted: { cash: expected - 200 }, notes: "Cash taken for the supplier" } });
+    assert.equal(closed.status, 200, JSON.stringify(closed.body));
+    assert.equal(Number(closed.body.day.cash_tolerance), 10);
+
+    // Changing the setting later does not rewrite history.
+    assert.equal((await call("/day/settings", { method: "PUT", token: owner, body: { outletId, cashTolerance: 5000 } })).status, 200);
+    const history = (await call(`/day?outletId=${outletId}`, { token: owner })).body.days[0];
+    assert.equal(Number(history.cash_tolerance), 10);
+    assert.ok(Math.abs(Number(history.cash_difference)) > Number(history.cash_tolerance), "flagged as outside the limit that applied");
+    const logged = await withContext(SUPER, async (tx) => (await tx.query("select meta from audit_logs where action = 'day.close' and entity_id = $1", [dayId])).rows[0].meta);
+    assert.equal(logged.outsideTolerance, true);
+  });
+
+  it("a day left open from earlier is flagged as stale", async () => {
+    await resetOutlet();
+    await billedOrder();
+    assert.equal((await current()).body.staleDays, 0);
+    await withContext(SUPER, (tx) => tx.query("update business_days set day = day - 3 where outlet_id = $1 and status = 'open'", [outletId]));
+    assert.equal((await current()).body.staleDays, 3);
+    const history = (await call(`/day?outletId=${outletId}`, { token: owner })).body.days[0];
+    assert.equal(history.stale_days, 3);
+  });
+
+  it("closing waits for an order that is still being created, so no order lands on a day that just closed", async () => {
+    await resetOutlet();
+    const o = await billedOrder();
+    assert.equal((await pay(o.id, "cash", o.total)).status, 200);
+    await call("/day/settings", { method: "PUT", token: owner, body: { outletId, cashTolerance: 100000 } });
+
+    let closeStatus = 0;
+    let closing: Promise<unknown> = Promise.resolve();
+    await withContext({ tenantId: spiceId, isSuperAdmin: false }, async (tx) => {
+      await ensureOpenDay(tx, outletId); // what creating an order does first: it share-locks the open day
+      closing = call("/day/close", { method: "POST", token: owner, body: { outletId, counted: { cash: 0 }, notes: "race test" } }).then((r) => { closeStatus = r.status; });
+      await sleep(500);
+      assert.equal(closeStatus, 0, "the close is still waiting while an order is in flight");
+    });
+    await closing;
+    assert.equal(closeStatus, 200, "the close finishes once the in-flight order is done");
+
+    // And an order that arrives after the close is refused, not slipped onto the closed day.
+    const late = await call("/orders", { method: "POST", token: owner, body: { outletId, type: "takeaway", items: [{ itemId: item.id, qty: 1 }] } });
+    assert.equal(late.status, 409);
   });
 });
 

@@ -246,6 +246,31 @@ Many restaurants have no screen in the kitchen, so it's a switch per outlet:
 
 Demo data: Spice Garden Indiranagar has the kitchen screen on with kitchen PIN **7777**; Koramangala has it off.
 
+## Day close
+
+Each outlet works in **business days**. A day opens with the first order or the first shift, and stays open past midnight until someone closes it. Orders, invoices and reports are counted on the business day, not on the calendar date.
+
+- **Shifts** (counter → **Day close**): the cashier starts a shift with the cash already in the drawer. The first shift sets the day's opening float. Only one shift runs at a time.
+- **Handover:** the outgoing cashier counts the drawer. The shift ends with expected vs counted cash, and the next cashier's shift starts with the counted cash as its float.
+- **Cash in / cash out:** petty cash, bank drops and change top-ups, each with a reason. They need a running shift.
+- **Closing the day:** count the cash (UPI and card optional, checked against terminal slips). It's compared with the system's totals per payment method: cash, UPI, card, online.
+  - Bills still running, and online payments still in progress, block the close and are listed.
+  - Expected cash = opening float + cash payments + cash in − cash out. Change given back is not counted.
+  - A close waits for orders still being created, so no order lands on a day that has just closed.
+- **A closed day is locked:** no new orders, items, bills, discounts, payments, cancels or QR orders on it. A Razorpay payment confirmed after the close is still recorded, and flagged on the report.
+- **Reopening:** owner only (`day.reopen`), only the latest closed day, with a reason that goes to the activity log.
+- **Day-end report** (Dashboard → **Day close**): sales, GST (CGST + SGST), discounts, tips, payment methods (system vs counted), cash reconciliation, shifts, cash entries, channels and voids. Printable.
+
+Safeguards:
+
+- **Blind count:** people without `reports.view` (counter cashiers) are never sent what the drawer should hold, or any open-day sales figure it could be worked out from. Owners and managers see everything. Closed days show everything.
+- **Allowed cash difference** per outlet (owner only, default ₹50, Dashboard → Day close). A handover or close further off than this needs a note. The refusal never reveals the amount. Each refused count is logged (`day.count_refused`) and counted on the day-end report, so repeated guessing shows up. The limit in force at close is kept on the day.
+- **Forgotten days:** a day still open from an earlier date shows a warning on the counter and in the Day close panel, because new bills keep landing on its old date.
+
+Permissions: `cash.manage` (shifts, cash entries, handover), `day.close`, `day.reopen`. The **Day close** plan feature (on in every plan) removes all three when switched off.
+
+Code: migrations `016`, `017`, `apps/api/src/lib/dayclose.ts`, `apps/api/src/routes/dayclose.ts`. Test: `apps/api/test/dayclose.test.ts`.
+
 ## Waiter-only ordering
 
 The **Guests order from QR** switch (per plan, or per restaurant in the Super Admin console) controls whether guests can order from the table QR. Turned off:
@@ -302,3 +327,8 @@ Default permissions are in `packages/shared/src/index.ts`. Owners can override t
 | GET/POST/PATCH | `/users` | Owner, manager |
 | GET, PUT | `/roles`, `/roles/:role` | Owner |
 | GET | `/audit-logs` | Owner, manager, Super Admin |
+| GET | `/day/current`, `/day`, `/day/:id/report` | `cash.manage` / `day.close` / `reports.view` |
+| POST | `/day/shifts`, `/day/cash-entries`, `/day/handover` | `cash.manage` |
+| POST | `/day/close` | `day.close` |
+| POST | `/day/:id/reopen` | `day.reopen` (owner) |
+| GET, PUT | `/day/settings` | Read: day-close users; change: owner (`settings.manage`) |

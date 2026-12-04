@@ -7,8 +7,8 @@ import { useLive } from "@/lib/live";
 import { Badge, Button, Card, ErrorNote, Field, Input, formatDate } from "./ui";
 
 interface Totals {
-  byMethod: { cash: number; upi: number; card: number; online: number };
-  orders: number; cashIn: number; cashOut: number; openingFloat: number; cashExpected: number;
+  byMethod: { cash: number | null; upi: number; card: number; online: number };
+  orders: number; cashIn: number; cashOut: number; openingFloat: number; cashExpected: number | null;
 }
 interface Shift { id: string; cashier_name: string; opening_float: string; started_at: string; ended_at: string | null; expected_cash: string | null; counted_cash: string | null; difference: string | null }
 interface Entry { id: string; kind: "in" | "out"; amount: string; reason: string; created_at: string; created_by_name: string | null }
@@ -16,18 +16,23 @@ interface Blocking { id: string; order_no: number; status: string; type: string;
 interface Current {
   outlet: { id: string; name: string; code: string };
   day: { id: string; day: string; opened_at: string } | null;
-  shift?: Shift | null; shiftExpected?: number | null; shifts?: Shift[]; entries?: Entry[]; totals?: Totals; blocking?: Blocking[];
+  shift?: Shift | null; shifts?: Shift[]; entries?: Entry[]; totals?: Totals; blocking?: Blocking[]; staleDays?: number;
 }
-interface Closed { day: { day: string; cash_expected: string; cash_counted: string; cash_difference: string }; totals: Totals }
+interface Closed { day: { day: string; cash_expected: string; cash_counted: string; cash_difference: string; cash_tolerance: string | null }; totals: Totals }
+interface HandoverResult { ended: { expected_cash: string; counted_cash: string; difference: string; handed_over_to: string } }
 
 const num = (v: string) => (v.trim() === "" ? NaN : Number(v));
 const METHOD_LABEL = { cash: "Cash", upi: "UPI", card: "Card", online: "Online (Razorpay)" } as const;
 
-/** Day close at the counter: shifts, cash in/out, handover, and counting and closing the business day. */
+/**
+ * Day close at the counter: shifts, cash in/out, handover, and counting and closing the business day.
+ * Counting is blind: what the drawer should hold is only shown after the count has been submitted.
+ */
 export function DayClosePanel({ user, outletId, onBack }: { user: SessionUser; outletId: string; onBack: () => void }) {
   const can = (p: string) => (user.permissions as string[]).includes(p);
   const [data, setData] = useState<Current | null>(null);
   const [closed, setClosed] = useState<Closed | null>(null);
+  const [handover, setHandover] = useState<HandoverResult | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
 
@@ -69,14 +74,14 @@ export function DayClosePanel({ user, outletId, onBack }: { user: SessionUser; o
   if (!data) return <div className="space-y-4">{header}<ErrorNote message={error} /></div>;
 
   if (closed) {
+    const diff = Number(closed.day.cash_difference);
     return (
       <div className="space-y-5">
         {header}
         <Card title={`Day ${closed.day.day} is closed`}>
-          <CountTable totals={closed.totals} />
+          <CountTable totals={closed.totals} showCash />
           <p className="mt-4 text-sm">
-            Cash expected {formatINR(closed.day.cash_expected)}, counted {formatINR(closed.day.cash_counted)}:{" "}
-            <DifferenceBadge value={Number(closed.day.cash_difference)} />
+            Cash expected {formatINR(closed.day.cash_expected)}, counted {formatINR(closed.day.cash_counted)}: <DifferenceBadge value={diff} />
           </p>
           <p className="mt-2 text-sm text-stone-500">No new bills can be added to this day. A new day opens with the next business date.</p>
         </Card>
@@ -84,12 +89,28 @@ export function DayClosePanel({ user, outletId, onBack }: { user: SessionUser; o
     );
   }
 
-  const { day, shift, totals, entries = [], blocking = [] } = data;
+  const { day, shift, totals, entries = [], blocking = [], staleDays = 0 } = data;
 
   return (
     <div className="space-y-5">
       {header}
       <ErrorNote message={error} />
+
+      {day && staleDays > 0 && (
+        <p className="rounded-lg bg-amber-50 px-3 py-2 text-sm text-amber-900 ring-1 ring-amber-200" role="alert">
+          Business day {day.day} is still open from {staleDays} day{staleDays === 1 ? "" : "s"} ago, so new bills are still being counted on it. Count and close it below.
+        </p>
+      )}
+
+      {handover && (
+        <div className="flex items-start justify-between gap-3 rounded-lg bg-stone-100 px-3 py-2 text-sm">
+          <span>
+            Handed over to {handover.ended.handed_over_to}. Counted {formatINR(handover.ended.counted_cash)}, expected {formatINR(handover.ended.expected_cash)}:{" "}
+            <DifferenceBadge value={Number(handover.ended.difference)} />
+          </span>
+          <button className="text-stone-500 hover:text-stone-800" onClick={() => setHandover(null)} aria-label="Dismiss">✕</button>
+        </div>
+      )}
 
       {!day || !shift ? (
         <StartShift
@@ -105,8 +126,8 @@ export function DayClosePanel({ user, outletId, onBack }: { user: SessionUser; o
               <Row label="Cashier" value={shift.cashier_name} />
               <Row label="Started" value={formatDate(shift.started_at)} />
               <Row label="Opening float" value={formatINR(shift.opening_float)} />
-              <Row label="Cash expected in drawer" value={<b>{formatINR(data.shiftExpected ?? 0)}</b>} />
             </dl>
+            <p className="mt-3 text-xs text-stone-500">The cash count is blind: you enter what is in the drawer first, then the system shows the difference.</p>
           </Card>
 
           {can("cash.manage") && (
@@ -116,8 +137,20 @@ export function DayClosePanel({ user, outletId, onBack }: { user: SessionUser; o
           {can("cash.manage") && (
             <HandoverForm
               busy={busy}
-              expected={data.shiftExpected ?? 0}
-              onSubmit={(countedCash, nextCashierName, notes) => run(() => api("/day/handover", { method: "POST", body: { outletId, countedCash, nextCashierName, notes: notes || undefined } }))}
+              onSubmit={async (countedCash, nextCashierName, notes) => {
+                setError(null);
+                setBusy(true);
+                try {
+                  setHandover(await api<HandoverResult>("/day/handover", { method: "POST", body: { outletId, countedCash, nextCashierName, notes: notes || undefined } }));
+                  await load();
+                  return true;
+                } catch (e) {
+                  setError((e as Error).message);
+                  return false;
+                } finally {
+                  setBusy(false);
+                }
+              }}
             />
           )}
 
@@ -125,16 +158,17 @@ export function DayClosePanel({ user, outletId, onBack }: { user: SessionUser; o
             <CloseForm
               busy={busy}
               totals={totals}
-              shiftExpected={data.shiftExpected ?? totals.cashExpected}
               blocking={blocking}
               onSubmit={async (counted, notes) => {
                 setError(null);
                 setBusy(true);
                 try {
                   setClosed(await api<Closed>("/day/close", { method: "POST", body: { outletId, counted, notes: notes || undefined } }));
+                  return true;
                 } catch (e) {
                   setError((e as Error).message);
                   await load();
+                  return false;
                 } finally {
                   setBusy(false);
                 }
@@ -146,7 +180,7 @@ export function DayClosePanel({ user, outletId, onBack }: { user: SessionUser; o
 
       {day && totals && (
         <Card title="Today so far">
-          <CountTable totals={totals} />
+          <CountTable totals={totals} showCash={false} />
         </Card>
       )}
 
@@ -179,18 +213,24 @@ function DifferenceBadge({ value }: { value: number }) {
   return <Badge tone={value < 0 ? "red" : "amber"}>{value < 0 ? "Short" : "Over"} by {formatINR(Math.abs(value))}</Badge>;
 }
 
-function CountTable({ totals }: { totals: Totals }) {
+/** System totals per method. Cash and the expected drawer amount stay hidden until the count is in (showCash). */
+function CountTable({ totals, showCash }: { totals: Totals; showCash: boolean }) {
+  const methods = (Object.keys(METHOD_LABEL) as (keyof typeof METHOD_LABEL)[]).filter((m) => showCash || m !== "cash");
   return (
     <table className="w-full text-sm">
       <thead className="text-left text-xs uppercase tracking-wide text-stone-500">
         <tr><th className="py-1.5">Payment method</th><th className="py-1.5 text-right">System total</th></tr>
       </thead>
       <tbody className="divide-y divide-stone-100">
-        {(Object.keys(METHOD_LABEL) as (keyof typeof METHOD_LABEL)[]).map((m) => (
-          <tr key={m}><td className="py-1.5">{METHOD_LABEL[m]}</td><td className="py-1.5 text-right tabular-nums">{formatINR(totals.byMethod[m])}</td></tr>
+        {methods.map((m) => (
+          <tr key={m}><td className="py-1.5">{METHOD_LABEL[m]}</td><td className="py-1.5 text-right tabular-nums">{totals.byMethod[m] === null ? "—" : formatINR(totals.byMethod[m]!)}</td></tr>
         ))}
-        <tr className="text-stone-500"><td className="py-1.5">Opening float · cash in · cash out</td><td className="py-1.5 text-right tabular-nums">{formatINR(totals.openingFloat)} · +{formatINR(totals.cashIn)} · −{formatINR(totals.cashOut)}</td></tr>
-        <tr className="font-semibold"><td className="py-1.5">Cash expected in drawer (whole day)</td><td className="py-1.5 text-right tabular-nums">{formatINR(totals.cashExpected)}</td></tr>
+        {showCash && (
+          <>
+            <tr className="text-stone-500"><td className="py-1.5">Opening float · cash in · cash out</td><td className="py-1.5 text-right tabular-nums">{formatINR(totals.openingFloat)} · +{formatINR(totals.cashIn)} · −{formatINR(totals.cashOut)}</td></tr>
+            <tr className="font-semibold"><td className="py-1.5">Cash expected in drawer (whole day)</td><td className="py-1.5 text-right tabular-nums">{totals.cashExpected === null ? "—" : formatINR(totals.cashExpected)}</td></tr>
+          </>
+        )}
       </tbody>
     </table>
   );
@@ -240,46 +280,52 @@ function CashEntryForm({ busy, onSubmit }: { busy: boolean; onSubmit: (kind: "in
   );
 }
 
-function HandoverForm({ busy, expected, onSubmit }: { busy: boolean; expected: number; onSubmit: (counted: number, next: string, notes: string) => void }) {
+function HandoverForm({ busy, onSubmit }: { busy: boolean; onSubmit: (counted: number, next: string, notes: string) => Promise<boolean> }) {
   const [counted, setCounted] = useState("");
   const [next, setNext] = useState("");
   const [notes, setNotes] = useState("");
-  const c = num(counted);
-  function submit(e: FormEvent) {
+  const [needNote, setNeedNote] = useState(false);
+  async function submit(e: FormEvent) {
     e.preventDefault();
-    if (Number.isFinite(c) && c >= 0 && window.confirm(`Hand over to ${next.trim()} with ${formatINR(c)} in the drawer?`)) {
-      onSubmit(c, next.trim(), notes.trim());
-      setCounted(""); setNext(""); setNotes("");
-    }
+    const c = num(counted);
+    if (!Number.isFinite(c) || c < 0 || !window.confirm(`Hand over to ${next.trim()} with ${formatINR(c)} counted in the drawer?`)) return;
+    // The server decides whether the count is far enough off to need a note; it never reveals the expected amount.
+    const ok = await onSubmit(c, next.trim(), notes.trim());
+    if (ok) { setCounted(""); setNext(""); setNotes(""); setNeedNote(false); }
+    else setNeedNote(true);
   }
   return (
     <Card title="Shift handover">
       <form onSubmit={submit} className="space-y-3">
         <p className="text-sm text-stone-500">Count the drawer. The next cashier starts with the counted cash.</p>
         <Field label="Cash counted"><Input type="number" min="0" step="0.01" value={counted} onChange={(e) => setCounted(e.target.value)} required /></Field>
-        {Number.isFinite(c) && <p className="text-sm">Expected {formatINR(expected)}: <DifferenceBadge value={c - expected} /></p>}
         <Field label="Next cashier"><Input value={next} onChange={(e) => setNext(e.target.value)} maxLength={80} required /></Field>
-        <Field label="Notes (optional)"><Input value={notes} onChange={(e) => setNotes(e.target.value)} maxLength={300} /></Field>
+        <Field label={needNote ? "Note (required if your count is outside the allowed difference)" : "Notes (optional)"}>
+          <Input value={notes} onChange={(e) => setNotes(e.target.value)} maxLength={300} />
+        </Field>
         <Button disabled={busy}>Hand over</Button>
       </form>
     </Card>
   );
 }
 
-function CloseForm({ busy, totals, shiftExpected, blocking, onSubmit }: {
-  busy: boolean; totals: Totals; shiftExpected: number; blocking: Blocking[];
-  onSubmit: (counted: { cash: number; upi?: number; card?: number }, notes: string) => void;
+function CloseForm({ busy, totals, blocking, onSubmit }: {
+  busy: boolean; totals: Totals; blocking: Blocking[];
+  onSubmit: (counted: { cash: number; upi?: number; card?: number }, notes: string) => Promise<boolean>;
 }) {
   const [cash, setCash] = useState("");
   const [upi, setUpi] = useState("");
   const [card, setCard] = useState("");
   const [notes, setNotes] = useState("");
+  const [needNote, setNeedNote] = useState(false);
   const c = num(cash);
-  function submit(e: FormEvent) {
+  async function submit(e: FormEvent) {
     e.preventDefault();
     if (!Number.isFinite(c) || c < 0 || blocking.length) return;
     if (!window.confirm("Close the business day? No new bills can be added to it afterwards.")) return;
-    onSubmit({ cash: c, ...(Number.isFinite(num(upi)) ? { upi: num(upi) } : {}), ...(Number.isFinite(num(card)) ? { card: num(card) } : {}) }, notes.trim());
+    // The server asks for a note when the count is outside the allowed difference; the form stays open for it.
+    const ok = await onSubmit({ cash: c, ...(Number.isFinite(num(upi)) ? { upi: num(upi) } : {}), ...(Number.isFinite(num(card)) ? { card: num(card) } : {}) }, notes.trim());
+    if (!ok) setNeedNote(true);
   }
   return (
     <Card title="Count and close the day" className="lg:col-span-2">
@@ -295,9 +341,7 @@ function CloseForm({ busy, totals, shiftExpected, blocking, onSubmit }: {
       )}
       <form onSubmit={submit} className="grid gap-4 md:grid-cols-3">
         <div>
-          <Field label="Cash counted"><Input type="number" min="0" step="0.01" value={cash} onChange={(e) => setCash(e.target.value)} required /></Field>
-          <p className="mt-1 text-xs text-stone-500">Drawer should hold {formatINR(shiftExpected)}</p>
-          {Number.isFinite(c) && <p className="mt-1 text-sm"><DifferenceBadge value={c - shiftExpected} /></p>}
+          <Field label="Cash counted" hint="Count everything in the drawer. The system shows the difference after you close."><Input type="number" min="0" step="0.01" value={cash} onChange={(e) => setCash(e.target.value)} required /></Field>
         </div>
         <div>
           <Field label="UPI total (optional)"><Input type="number" min="0" step="0.01" value={upi} onChange={(e) => setUpi(e.target.value)} /></Field>
@@ -307,9 +351,14 @@ function CloseForm({ busy, totals, shiftExpected, blocking, onSubmit }: {
           <Field label="Card total (optional)"><Input type="number" min="0" step="0.01" value={card} onChange={(e) => setCard(e.target.value)} /></Field>
           <p className="mt-1 text-xs text-stone-500">System: {formatINR(totals.byMethod.card)}</p>
         </div>
-        <div className="md:col-span-3"><Field label="Notes (optional)"><Input value={notes} onChange={(e) => setNotes(e.target.value)} maxLength={500} /></Field></div>
+        <div className="md:col-span-3">
+          <Field label="Notes (a note is required if your count is outside the allowed difference)" hint={needNote ? "Add a note explaining the difference, then close again." : undefined}>
+            <Input value={notes} onChange={(e) => { setNotes(e.target.value); setNeedNote(false); }} maxLength={500} />
+          </Field>
+        </div>
         <div className="md:col-span-3"><Button disabled={busy || blocking.length > 0}>Close the day</Button></div>
       </form>
     </Card>
   );
 }
+

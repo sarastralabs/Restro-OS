@@ -15,10 +15,27 @@ export interface OpenDay {
   day: string;
 }
 
-/** The outlet's open business day, or null when none is open. Does not create one. */
-export async function getOpenDay(tx: Tx, outletId: string): Promise<OpenDay | null> {
-  const row = (await tx.query<OpenDay>("select id, day::text as day from business_days where outlet_id = $1 and status = 'open'", [outletId])).rows[0];
+/**
+ * The outlet's open business day, or null when none is open. Does not create one.
+ * With `share`, the day row is share-locked until the transaction ends, so closing the day (which takes
+ * an exclusive lock) waits for orders still being created, and orders wait for a close in progress.
+ */
+export async function getOpenDay(tx: Tx, outletId: string, share = false): Promise<OpenDay | null> {
+  const row = (await tx.query<OpenDay>(
+    `select id, day::text as day from business_days where outlet_id = $1 and status = 'open'${share ? " for share" : ""}`,
+    [outletId],
+  )).rows[0];
   return row ?? null;
+}
+
+/** Whole days between the open business day and today's date at the outlet; 0 or less means it is current. */
+export async function staleDaysOf(tx: Tx, outletId: string): Promise<number> {
+  const row = (await tx.query<{ n: number }>(
+    `select ((now() at time zone o.timezone)::date - b.day)::int as n
+       from business_days b join outlets o on o.id = b.outlet_id where b.outlet_id = $1 and b.status = 'open'`,
+    [outletId],
+  )).rows[0];
+  return Math.max(0, row?.n ?? 0);
 }
 
 /**
@@ -26,12 +43,12 @@ export async function getOpenDay(tx: Tx, outletId: string): Promise<OpenDay | nu
  * If today's date was already closed, the day stays closed until the owner reopens it or the date changes.
  */
 export async function ensureOpenDay(tx: Tx, outletId: string): Promise<OpenDay> {
-  const existing = await getOpenDay(tx, outletId);
+  const existing = await getOpenDay(tx, outletId, true);
   if (existing) return existing;
 
   // Two first orders at the same moment must not both try to open a day.
   await tx.query("select pg_advisory_xact_lock(hashtext($1))", [`day:${outletId}`]);
-  const again = await getOpenDay(tx, outletId);
+  const again = await getOpenDay(tx, outletId, true);
   if (again) return again;
 
   const today = (await tx.query<{ tenant_id: string; day: string; closed: boolean }>(

@@ -4,33 +4,45 @@ import { useCallback, useEffect, useState } from "react";
 import { formatINR, type SessionUser } from "@ros/shared";
 import { api } from "@/lib/api";
 import { useOutlet } from "@/lib/outlet";
-import { Badge, Button, Card, ErrorNote, Select, Stat, formatDate } from "../ui";
+import { Badge, Button, Card, ErrorNote, Field, Input, Select, Stat, formatDate } from "../ui";
 
 interface DayRow {
   id: string; day: string; status: "open" | "closed"; opened_at: string; closed_at: string | null;
   cash_expected: string | null; cash_counted: string | null; cash_difference: string | null;
-  reopened_count: number; closed_by_name: string | null; orders: number; sales: string;
+  reopened_count: number; closed_by_name: string | null; orders: number; sales: string | null;
+  cash_tolerance: string | null; stale_days: number;
 }
 interface Methods { cash: number; upi: number; card: number; online: number }
 interface Report {
   day: {
     id: string; day: string; status: "open" | "closed"; opened_at: string; closed_at: string | null; closed_by_name: string | null;
     outlet_name: string; outlet_code: string; tenant_name: string; opening_float: string; notes: string | null; reopened_count: number;
-    cash_expected: string | null; cash_counted: string | null; cash_difference: string | null; counted: Partial<Methods>;
+    cash_expected: string | null; cash_counted: string | null; cash_difference: string | null; cash_tolerance: string | null; counted: Partial<Methods>;
   };
-  sales: { orders: number; gross_sales: string; discounts: string; service_charge: string; tax: string; round_off: string; net_sales: string; tips: string; cancelled: number };
-  byType: { type: string; source: string; orders: number; sales: string }[];
+  // Money is null on an open day for people who cannot see reports (the count is blind).
+  sales: { orders: number; gross_sales: string | null; discounts: string | null; service_charge: string | null; tax: string | null; round_off: string | null; net_sales: string | null; tips: string | null; cancelled: number };
+  byType: { type: string; source: string; orders: number; sales: string | null }[];
   voids: { name: string; qty: number; void_reason: string; voided_by: string | null }[];
-  totals: { byMethod: Methods; cashIn: number; cashOut: number; openingFloat: number; cashExpected: number };
+  totals: { byMethod: Omit<Methods, "cash"> & { cash: number | null }; cashIn: number; cashOut: number; openingFloat: number; cashExpected: number | null };
   frozen: { expected: Methods; counted: Partial<Methods> } | null;
   shifts: { id: string; cashier_name: string; opening_float: string; started_at: string; ended_at: string | null; expected_cash: string | null; counted_cash: string | null; difference: string | null; handed_over_to: string | null }[];
   entries: { id: string; kind: "in" | "out"; amount: string; reason: string; created_at: string; created_by_name: string | null }[];
   paymentsAfterClose: number;
+  /** Counts refused for being outside the allowed difference without a note. */
+  refusedCounts: number;
 }
+
+/** A rupee amount, or a dash when it is hidden. */
+const inr = (v: string | number | null) => (v === null ? "—" : formatINR(v));
 
 const METHODS: { key: keyof Methods; label: string }[] = [
   { key: "cash", label: "Cash" }, { key: "upi", label: "UPI" }, { key: "card", label: "Card" }, { key: "online", label: "Online (Razorpay)" },
 ];
+
+/** A closed day whose cash difference was further off than the allowed difference in force at close. */
+function outsideLimit(diff: string | null, tolerance: string | null) {
+  return diff !== null && tolerance !== null && Math.abs(Number(diff)) > Number(tolerance);
+}
 
 function Diff({ value }: { value: number | string | null }) {
   if (value === null || value === undefined) return <span className="text-stone-400">—</span>;
@@ -73,6 +85,12 @@ export function DayCloseTab({ user }: { user: SessionUser }) {
         <p className="text-sm text-stone-500">Days close at the counter under Counter → Day close.</p>
       </div>
       <ErrorNote message={error ?? outletError} />
+      {days.some((d) => d.stale_days > 0) && (
+        <p className="rounded-lg bg-amber-50 px-3 py-2 text-sm text-amber-900 ring-1 ring-amber-200" role="alert">
+          A business day was left open: new bills are still being counted on {days.find((d) => d.stale_days > 0)!.day}. Close it at the counter under Day close.
+        </p>
+      )}
+      {outletId && (user.permissions as string[]).includes("settings.manage") && <ToleranceCard outletId={outletId} />}
       <Card title="Business days">
         {days.length === 0 ? (
           <p className="py-6 text-center text-sm text-stone-500">No business days yet. A day opens with the first order.</p>
@@ -90,14 +108,17 @@ export function DayCloseTab({ user }: { user: SessionUser }) {
                   <tr key={d.id}>
                     <td className="py-2 font-medium">{d.day}</td>
                     <td className="py-2">
-                      {d.status === "open" ? <Badge tone="amber">Open</Badge> : <Badge tone="stone">Closed</Badge>}
+                      {d.status === "open" ? <Badge tone="amber">{d.stale_days > 0 ? `Open · ${d.stale_days} day${d.stale_days === 1 ? "" : "s"} old` : "Open"}</Badge> : <Badge tone="stone">Closed</Badge>}
                       {d.reopened_count > 0 && <span className="ml-1 text-xs text-stone-500">reopened {d.reopened_count}×</span>}
                     </td>
                     <td className="py-2 text-right tabular-nums">{d.orders}</td>
-                    <td className="py-2 text-right tabular-nums">{formatINR(d.sales)}</td>
+                    <td className="py-2 text-right tabular-nums">{inr(d.sales)}</td>
                     <td className="py-2 text-right tabular-nums">{d.cash_expected === null ? "—" : formatINR(d.cash_expected)}</td>
                     <td className="py-2 text-right tabular-nums">{d.cash_counted === null ? "—" : formatINR(d.cash_counted)}</td>
-                    <td className="py-2 text-right"><Diff value={d.status === "closed" ? d.cash_difference : null} /></td>
+                    <td className="py-2 text-right">
+                      <Diff value={d.status === "closed" ? d.cash_difference : null} />
+                      {d.status === "closed" && outsideLimit(d.cash_difference, d.cash_tolerance) && <div className="mt-0.5 text-xs text-red-700">outside allowed {formatINR(d.cash_tolerance!)}</div>}
+                    </td>
                     <td className="py-2 text-right"><Button variant="secondary" onClick={() => setReportId(d.id)}>Report</Button></td>
                   </tr>
                 ))}
@@ -173,10 +194,16 @@ function ReportView({ id, user, isLatest, onBack }: { id: string; user: SessionU
           </p>
         )}
 
+        {r.refusedCounts > 0 && (
+          <p className="rounded-lg bg-amber-50 px-3 py-2 text-sm text-amber-900 ring-1 ring-amber-200">
+            {r.refusedCounts} cash count{r.refusedCounts === 1 ? " was" : "s were"} refused for being outside the allowed difference without a note. See the Activity log (day.count_refused).
+          </p>
+        )}
+
         <div className="grid grid-cols-2 gap-3 md:grid-cols-4">
-          <Stat label="Net sales (incl. GST)" value={formatINR(s.net_sales)} />
+          <Stat label="Net sales (incl. GST)" value={inr(s.net_sales)} />
           <Stat label="Paid orders" value={s.orders} />
-          <Stat label="GST collected" value={formatINR(s.tax)} />
+          <Stat label="GST collected" value={inr(s.tax)} />
           <Stat label="Cancelled orders" value={s.cancelled} />
         </div>
 
@@ -184,13 +211,13 @@ function ReportView({ id, user, isLatest, onBack }: { id: string; user: SessionU
           <Card title="Sales">
             <dl className="space-y-1 text-sm">
               {[
-                ["Gross (before discount, tax)", formatINR(s.gross_sales)],
-                ["Discounts", `−${formatINR(s.discounts)}`],
-                ["Service charge", formatINR(s.service_charge)],
-                ["CGST", formatINR(Number(s.tax) / 2)],
-                ["SGST", formatINR(Number(s.tax) / 2)],
-                ["Round off", formatINR(s.round_off)],
-                ["Tips", formatINR(s.tips)],
+                ["Gross (before discount, tax)", inr(s.gross_sales)],
+                ["Discounts", s.discounts === null ? "—" : `−${formatINR(s.discounts)}`],
+                ["Service charge", inr(s.service_charge)],
+                ["CGST", s.tax === null ? "—" : formatINR(Number(s.tax) / 2)],
+                ["SGST", s.tax === null ? "—" : formatINR(Number(s.tax) / 2)],
+                ["Round off", inr(s.round_off)],
+                ["Tips", inr(s.tips)],
               ].map(([k, v]) => <div key={k} className="flex justify-between"><dt className="text-stone-500">{k}</dt><dd className="tabular-nums">{v}</dd></div>)}
             </dl>
           </Card>
@@ -202,7 +229,7 @@ function ReportView({ id, user, isLatest, onBack }: { id: string; user: SessionU
                 {METHODS.map((m) => (
                   <tr key={m.key}>
                     <td className="py-1.5">{m.label}</td>
-                    <td className="py-1.5 text-right tabular-nums">{formatINR(expected[m.key])}</td>
+                    <td className="py-1.5 text-right tabular-nums">{expected[m.key] === null ? "—" : formatINR(expected[m.key]!)}</td>
                     <td className="py-1.5 text-right tabular-nums">{closed && counted[m.key] !== undefined ? formatINR(counted[m.key]!) : "—"}</td>
                   </tr>
                 ))}
@@ -214,14 +241,17 @@ function ReportView({ id, user, isLatest, onBack }: { id: string; user: SessionU
         <Card title="Cash reconciliation">
           <dl className="space-y-1 text-sm">
             <div className="flex justify-between"><dt className="text-stone-500">Opening float</dt><dd className="tabular-nums">{formatINR(r.totals.openingFloat)}</dd></div>
-            <div className="flex justify-between"><dt className="text-stone-500">Cash sales</dt><dd className="tabular-nums">{formatINR(expected.cash)}</dd></div>
+            <div className="flex justify-between"><dt className="text-stone-500">Cash sales</dt><dd className="tabular-nums">{expected.cash === null ? "—" : formatINR(expected.cash)}</dd></div>
             <div className="flex justify-between"><dt className="text-stone-500">Cash in</dt><dd className="tabular-nums">+{formatINR(r.totals.cashIn)}</dd></div>
             <div className="flex justify-between"><dt className="text-stone-500">Cash out</dt><dd className="tabular-nums">−{formatINR(r.totals.cashOut)}</dd></div>
-            <div className="flex justify-between font-semibold"><dt>Expected in drawer</dt><dd className="tabular-nums">{formatINR(closed && r.day.cash_expected !== null ? r.day.cash_expected : r.totals.cashExpected)}</dd></div>
+            <div className="flex justify-between font-semibold"><dt>Expected in drawer</dt><dd className="tabular-nums">{closed && r.day.cash_expected !== null ? formatINR(r.day.cash_expected) : r.totals.cashExpected === null ? "—" : formatINR(r.totals.cashExpected)}</dd></div>
             {closed && (
               <>
                 <div className="flex justify-between font-semibold"><dt>Counted</dt><dd className="tabular-nums">{formatINR(r.day.cash_counted ?? 0)}</dd></div>
                 <div className="flex items-center justify-between"><dt className="text-stone-500">Difference</dt><dd><Diff value={r.day.cash_difference} /></dd></div>
+                {r.day.cash_tolerance !== null && (
+                  <div className="flex items-center justify-between"><dt className="text-stone-500">Allowed difference</dt><dd className="tabular-nums">{formatINR(r.day.cash_tolerance)} {outsideLimit(r.day.cash_difference, r.day.cash_tolerance) && <Badge tone="red">Outside limit</Badge>}</dd></div>
+                )}
               </>
             )}
           </dl>
@@ -261,7 +291,7 @@ function ReportView({ id, user, isLatest, onBack }: { id: string; user: SessionU
           <Card title="By channel">
             {r.byType.length === 0 ? <p className="text-sm text-stone-500">No paid orders.</p> : (
               <ul className="divide-y divide-stone-100 text-sm">
-                {r.byType.map((t) => <li key={`${t.type}-${t.source}`} className="flex justify-between py-1.5"><span>{t.type.replace("_", "-")} · {t.source.toUpperCase()}</span><span className="tabular-nums">{t.orders} · {formatINR(t.sales)}</span></li>)}
+                {r.byType.map((t) => <li key={`${t.type}-${t.source}`} className="flex justify-between py-1.5"><span>{t.type.replace("_", "-")} · {t.source.toUpperCase()}</span><span className="tabular-nums">{t.orders} · {inr(t.sales)}</span></li>)}
               </ul>
             )}
           </Card>
@@ -275,5 +305,35 @@ function ReportView({ id, user, isLatest, onBack }: { id: string; user: SessionU
         </div>
       </div>
     </div>
+  );
+}
+
+function ToleranceCard({ outletId }: { outletId: string }) {
+  const [value, setValue] = useState("");
+  const [saved, setSaved] = useState<string | null>(null);
+  const [error, setError] = useState<string | null>(null);
+  useEffect(() => {
+    setSaved(null);
+    api<{ cashTolerance: number }>(`/day/settings?outletId=${outletId}`).then((r) => setValue(String(r.cashTolerance))).catch((e) => setError((e as Error).message));
+  }, [outletId]);
+  async function save() {
+    setError(null);
+    try {
+      const r = await api<{ cashTolerance: number }>("/day/settings", { method: "PUT", body: { outletId, cashTolerance: Number(value) } });
+      setValue(String(r.cashTolerance));
+      setSaved(`Saved: counts within ${formatINR(r.cashTolerance)} of the system need no note.`);
+    } catch (e) {
+      setError((e as Error).message);
+    }
+  }
+  return (
+    <Card title="Allowed cash difference">
+      <div className="flex flex-wrap items-end gap-3">
+        <div className="w-48"><Field label="Amount (₹)" hint="A cash count further off than this needs a note."><Input type="number" min="0" step="1" value={value} onChange={(e) => setValue(e.target.value)} /></Field></div>
+        <Button onClick={save} disabled={value.trim() === "" || Number(value) < 0}>Save</Button>
+      </div>
+      {saved && <p className="mt-2 text-sm text-green-700">{saved}</p>}
+      <ErrorNote message={error} />
+    </Card>
   );
 }

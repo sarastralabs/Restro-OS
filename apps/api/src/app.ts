@@ -21,13 +21,15 @@ import { webhooksRouter } from "./routes/webhooks.ts";
 import { downloadsRouter } from "./routes/downloads.ts";
 import { devicesRouter } from "./routes/devices.ts";
 import { dayRouter } from "./routes/dayclose.ts";
+import { analyticsRouter } from "./routes/analytics.ts";
 import { printAgentRouter, printersRouter, printRouter } from "./routes/printing.ts";
 
 export function createApp() {
   const app = express();
   app.set("trust proxy", "loopback");
   app.use(helmet());
-  app.use(cors({ origin: env.webOrigin }));
+  // content-disposition: so the browser can read a download's file name (PDF reports).
+  app.use(cors({ origin: env.webOrigin, exposedHeaders: ["content-disposition"] }));
   // Webhooks need the raw body to check signatures, so they mount before the JSON parser.
   app.use("/webhooks", webhooksRouter);
   // Logo uploads (base64) in the Super Admin console need a little more room than everything else.
@@ -57,6 +59,7 @@ export function createApp() {
   app.use("/downloads", downloadsRouter);
   app.use("/devices", devicesRouter);
   app.use("/day", dayRouter);
+  app.use("/analytics", analyticsRouter);
   app.use("/printers", printersRouter);
   app.use("/print/agent", printAgentRouter);
   app.use("/print", printRouter);

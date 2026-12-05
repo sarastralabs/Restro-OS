@@ -1,6 +1,6 @@
 "use client";
 
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { formatINR } from "@ros/shared";
 import { api } from "@/lib/api";
 import { useOutlet } from "@/lib/outlet";
@@ -27,12 +27,17 @@ export function ReportsTab() {
   const [data, setData] = useState<Summary | null>(null);
   const [error, setError] = useState<string | null>(null);
 
+  // Only the latest request may update the screen (quick date or outlet changes).
+  const latest = useRef(0);
   const load = useCallback(async () => {
+    const seq = ++latest.current;
     try {
-      setData(await api<Summary>(`/reports/summary?from=${from}&to=${to}${outletId ? `&outletId=${outletId}` : ""}`));
+      const d = await api<Summary>(`/reports/summary?from=${from}&to=${to}${outletId ? `&outletId=${outletId}` : ""}`);
+      if (seq !== latest.current) return;
+      setData(d);
       setError(null);
     } catch (e) {
-      setError((e as Error).message);
+      if (seq === latest.current) setError((e as Error).message);
     }
   }, [from, to, outletId]);
   useEffect(() => { load(); }, [load]);

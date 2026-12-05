@@ -80,6 +80,8 @@ pnpm dev
 
 The demo logins are listed at the top of `apps/api/scripts/seed.ts`.
 
+For demos of the Monthly dashboard, `pnpm db:seed:history` adds 13 months of Spice Garden sales: about 17,000 orders, busier at weekends and at dinner. The data is the same on every run. `pnpm db:seed:history --remove` takes them out again; it removes only rows tagged `demo-history`. `pnpm test` clears the Koramangala outlet's orders, so run `--remove` and then the seed again after testing.
+
 ## Apps
 
 | App | Who | Sign-in | Folder |
@@ -271,6 +273,33 @@ Permissions: `cash.manage` (shifts, cash entries, handover), `day.close`, `day.r
 
 Code: migrations `016`, `017`, `apps/api/src/lib/dayclose.ts`, `apps/api/src/routes/dayclose.ts`. Test: `apps/api/test/dayclose.test.ts`.
 
+## Monthly analytics
+
+Dashboard → **Monthly** (owner or manager, `reports.view`, plan feature **Reports**). Pick a month, and optionally one outlet. Every figure is compared with the **month before** and the **same month last year**.
+
+- **The month that's still running is month to date.** On 5 December, 1–5 December is compared with 1–5 November and 1–5 December last year, never with whole months.
+- **Headline:** net sales, paid orders, average bill and sales per dine-in guest, each with its change on last month and last year. A change is shown with an arrow and a sign as well as a colour.
+- **Charts:**
+  - net sales for the last 12 months;
+  - net sales by day, this month against last month;
+  - when orders come in (weekday × hour);
+  - average sales by weekday.
+
+  Every chart has hover details and a **Show as table** view.
+- **Outlets compared:** share of sales, changes on last month and last year, orders, average bill, **table turns per day** (dine-in bills ÷ (tables × trading days)) and **average dine-in time** (seated to paid; bills settled within 5 minutes are left out).
+- **Channels** (dine-in, takeaway, delivery), **payment methods**, and **where orders came from** (counter, waiter app, guest QR).
+- **Best dishes**, by sales. **Slowest dishes**: dishes on the menu for at least 7 days that earned least, including ones nobody ordered, never one of the best sellers.
+- **Definitions:** sales are paid orders on their business day (the Day close day), including GST. Hours and weekdays are in each outlet's own time zone.
+- **PDF export:** **Download PDF** creates an A4 report with the same figures. Amounts print as `Rs.`, because the PDF's built-in fonts have no `₹`.
+- **Monthly email** (owner, `settings.manage`):
+  - **Setup:** turn it on and list up to 10 addresses. Last month's report is emailed from **08:00 on the 1st**, in the restaurant's time zone: the headline figures in the message, and the PDF attached.
+  - **Reliability:** each month is sent once, even with two API servers running. A failed send is tried again an hour later, 3 tries in all.
+  - **Sending by hand:** **Email the … report now** sends any month. Every send is listed with its result.
+  - **Server setup:** email needs `SMTP_URL` and `MAIL_FROM` set on the server (see `apps/api/.env.example`). Any SMTP provider works. Without them, the settings are saved and the dashboard says email isn't set up yet.
+  - **WhatsApp:** delivery needs a WhatsApp Business provider and is not built yet.
+
+Code: migration `019`, `apps/api/src/lib/analytics.ts`, `reportPdf.ts`, `monthlyReports.ts`, `mailer.ts`, `apps/api/src/routes/analytics.ts`, `apps/web/src/components/dashboard/MonthlyTab.tsx`, `apps/web/src/components/charts.tsx`. Test: `apps/api/test/analytics.test.ts` (figures checked against hand-computed numbers).
+
 ## Thermal printing
 
 KOTs and bills print directly on ESC/POS thermal printers (58 mm or 80 mm) through the **desktop app** at the outlet.
@@ -368,3 +397,6 @@ Default permissions are in `packages/shared/src/index.ts`. Owners can override t
 | GET | `/print/status` (counter alerts), `/print/jobs` (log) | Staff / `printers.manage` |
 | POST | `/print/kots/:id`, `/print/orders/:id/bill` (reprints), `/print/jobs/:id/retry` or `/dismiss` | Staff |
 | POST | `/print/agent/hello`, `/print/agent/claim`, `/print/agent/jobs/:id/result` | Desktop print agent (`x-device-token`) |
+| GET | `/analytics/monthly?month=YYYY-MM[&outletId=]`, `/analytics/monthly.pdf` | `reports.view` |
+| GET, PUT | `/analytics/report-settings` | Owner (`settings.manage`) |
+| POST | `/analytics/report-settings/send` | Owner (`settings.manage`) |

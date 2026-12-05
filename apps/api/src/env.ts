@@ -10,6 +10,11 @@ export const env = {
   webOrigin: (process.env.WEB_ORIGIN ?? "http://localhost:3000").split(",").map((s) => s.trim()),
   jwtSecret: required("JWT_SECRET"),
   pinSecret: required("PIN_SECRET"),
+  /** Outgoing email (monthly reports), e.g. smtps://user:password@smtp.example.com:465. Unset: email is off. */
+  smtpUrl: process.env.SMTP_URL ?? "",
+  mailFrom: process.env.MAIL_FROM ?? "Restro OS <reports@restro-os.local>",
+  /** The web app's address, for links in emails. */
+  publicWebUrl: process.env.PUBLIC_WEB_URL ?? "http://localhost:3000",
 };
 
 if (env.jwtSecret.length < 32 || env.pinSecret.length < 32) {

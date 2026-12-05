@@ -528,6 +528,22 @@ function DiscountSheet({ order, onClose, onDone }: { order: Order; onClose: () =
   );
 }
 
+/** "Rate your visit" with a QR code to the guest's feedback page, printed at the foot of the bill. */
+function FeedbackQr({ token }: { token: string }) {
+  const [src, setSrc] = useState<string | null>(null);
+  const url = typeof window === "undefined" ? "" : `${window.location.origin}/f/${token}`;
+  useEffect(() => {
+    import("qrcode").then((QR) => QR.toDataURL(url, { margin: 1, width: 160 })).then(setSrc).catch(() => setSrc(null));
+  }, [url]);
+  return (
+    <div className="mt-3 border-t border-dashed border-stone-400 pt-3 text-center">
+      <div>How was your visit? Scan to rate us:</div>
+      {src && <img src={src} alt="QR code to rate your visit" className="mx-auto my-1 h-28 w-28" />}
+      <div className="break-all text-[10px]">{url}</div>
+    </div>
+  );
+}
+
 /** GST bill layout that prints cleanly on an 80 mm thermal printer through the browser. */
 export function ReceiptSheet({ order, thermal = false, onClose }: { order: Order; thermal?: boolean; onClose: () => void }) {
   const [sent, setSent] = useState<string | null>(null);
@@ -581,6 +597,7 @@ export function ReceiptSheet({ order, thermal = false, onClose }: { order: Order
           </>
         )}
         <div className="mt-3 text-center">Thank you! Visit again.</div>
+        {order.feedback_on && order.feedback_token && <FeedbackQr token={order.feedback_token} />}
       </div>
       {thermal ? (
         <div className="mt-4 space-y-2">

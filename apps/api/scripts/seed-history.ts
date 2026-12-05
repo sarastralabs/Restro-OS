@@ -29,6 +29,10 @@ try {
       "select id, name, price, station, food_type from menu_items where tenant_id = $1 and is_active and not is_combo order by name", [tenant.id],
     )).rows.map((i) => ({ ...i, price: Number(i.price) }));
     const tables = new Map<string, string[]>();
+    // Waiters per outlet, so dine-in orders (and their ratings) have someone who served them.
+    const waiters = new Map<string, string[]>();
+    for (const o of outlets) waiters.set(o.id, (await client.query(
+      "select u.id from users u join user_outlets uo on uo.user_id = u.id where uo.outlet_id = $1 and u.role = 'waiter' and u.is_active", [o.id])).rows.map((r) => r.id));
     for (const o of outlets) tables.set(o.id, (await client.query("select id from dining_tables where outlet_id = $1 and is_active order by name", [o.id])).rows.map((r) => r.id));
 
     // Small seeded random generator (mulberry32), so every run is the same.
@@ -86,16 +90,18 @@ try {
           const created = `${day} ${String(hour).padStart(2, "0")}:${String(minute).padStart(2, "0")}`;
           const stay = type === "dine_in" ? 35 + Math.floor(rnd() * 50) : 10;
           const cancelled = rnd() < 0.015;
+          const waiterList = waiters.get(outlet.id)!;
+          const waiter = type === "dine_in" && waiterList.length ? pick(waiterList) : null;
           const o = (await client.query(
             `insert into orders (tenant_id, outlet_id, order_no, business_day, type, source, table_id, status, guests, subtotal, discount,
-                                 discount_pct, tax_total, round_off, total, paid_total, notes, created_at, billed_at, closed_at, invoice_no)
+                                 discount_pct, tax_total, round_off, total, paid_total, notes, created_at, billed_at, closed_at, invoice_no, waiter_id)
              values ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,
                      ($18::timestamp at time zone 'Asia/Kolkata'), ($18::timestamp at time zone 'Asia/Kolkata') + make_interval(mins => $19 - 5),
-                     ($18::timestamp at time zone 'Asia/Kolkata') + make_interval(mins => $19), $20)
-             returning id`,
+                     ($18::timestamp at time zone 'Asia/Kolkata') + make_interval(mins => $19), $20, $21)
+             returning id, table_id, closed_at`,
             [tenant.id, outlet.id, 5000 + k, day, type, source, type === "dine_in" ? pick(tables.get(outlet.id)!) : null, cancelled ? "cancelled" : "paid",
               guests, subtotal, discount, discount ? 10 : 0, tax, Math.round((total - raw) * 100) / 100, total, cancelled ? 0 : total, TAG,
-              created, stay, `${outlet.code}/${day.replaceAll("-", "").slice(2)}/D${String(k + 1).padStart(3, "0")}`],
+              created, stay, `${outlet.code}/${day.replaceAll("-", "").slice(2)}/D${String(k + 1).padStart(3, "0")}`, waiter],
           )).rows[0];
           for (const l of lines) {
             await client.query(
@@ -103,6 +109,31 @@ try {
                values ($1,$2,$3,$4,$5,$6,5,$7,$8,$9)`,
               [tenant.id, o.id, l.item.id, l.item.name, l.qty, l.item.price, l.item.station, l.item.food_type, cancelled ? "void" : "served"],
             );
+          }
+          // About 3 in 10 paying guests rate their visit: mostly 4-5 stars, now and then a poor one.
+          if (!cancelled && rnd() < 0.3) {
+            const sc = () => { const r = rnd(); return r < 0.07 ? 1 + Math.floor(rnd() * 2) : r < 0.2 ? 3 : r < 0.55 ? 4 : 5; };
+            const food = sc(), service = sc(), ambience = type === "dine_in" ? sc() : null;
+            const vals = [food, service, ...(ambience ? [ambience] : [])];
+            const overall = Math.round((vals.reduce((a, b) => a + b, 0) / vals.length) * 100) / 100;
+            const low = Math.min(...vals) <= 2;
+            const old = d < totalDays - 10;
+            const f = (await client.query(
+              `insert into feedback (tenant_id, outlet_id, order_id, table_id, waiter_id, food, service, ambience, overall, comment, source, alert, alert_status,
+                                     resolved_at, resolution_note, created_at, google_clicked_at)
+               values ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15, $16::timestamptz + interval '20 minutes', $17) returning id`,
+              [tenant.id, outlet.id, o.id, o.table_id, waiter, food, service, ambience, overall,
+                low ? pick(["Food came cold", "Waited too long for the bill", "Too salty", "Order was wrong"]) : rnd() < 0.2 ? pick(["Lovely food!", "Great service", "Will come again"]) : null,
+                type === "dine_in" && rnd() < 0.5 ? "qr" : "receipt", low, low ? (old ? "resolved" : "open") : null,
+                low && old ? o.closed_at : null, low && old ? "Called the guest and apologised" : null, o.closed_at,
+                !low && overall >= 4.5 && rnd() < 0.3 ? o.closed_at : null],
+            )).rows[0];
+            for (const l of lines.slice(0, 2)) {
+              if (rnd() < 0.5) {
+                await client.query("insert into feedback_items (feedback_id, tenant_id, item_id, name, liked) values ($1,$2,$3,$4,$5) on conflict do nothing",
+                  [f.id, tenant.id, l.item.id, l.item.name, low ? rnd() < 0.3 : rnd() < 0.9]);
+              }
+            }
           }
           if (!cancelled) {
             const m = rnd();

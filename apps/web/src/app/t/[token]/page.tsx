@@ -18,6 +18,8 @@ interface GuestData {
   order: null | { id: string; order_no: number; status: string; subtotal: string; discount: string; service_charge: string; tax_total: string; round_off: string; total: string; paid_total: string; items: GuestOrderItem[] };
   openRequests: string[];
   onlinePay: boolean;
+  /** The table's order was just paid: the guests can rate their visit. */
+  feedback: { token: string; order_no: number } | null;
   /** false = view-only menu: waiters take every order. */
   guestOrdering: boolean;
   branding: Branding | null;
@@ -171,6 +173,13 @@ export default function GuestMenuPage() {
           ))}
         </div>
       </header>
+
+      {data.feedback && !order && (
+        <a href={`/f/${data.feedback.token}?from=qr`} className="mx-4 mt-3 flex items-center justify-between gap-3 rounded-xl bg-amber-50 px-4 py-3 text-sm text-amber-900 ring-1 ring-amber-200">
+          <span><b>How was everything?</b> Rate your visit in a few taps.</span>
+          <span className="shrink-0 rounded-lg bg-white px-3 py-1.5 font-medium ring-1 ring-amber-300">★ Rate</span>
+        </a>
+      )}
 
       {view !== "order" && (
         <main className="px-4 pt-3">

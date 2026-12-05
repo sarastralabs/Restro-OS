@@ -72,7 +72,7 @@ publicRouter.get("/t/:token", async (req, res) => {
   const t = await resolveTable(req);
   const data = await withContext(t.db, async (tx) => {
     const info = (await tx.query(
-      `select tn.name as restaurant, tn.slug, o.name as outlet, o.address, o.service_charge_pct, o.kitchen_screen, dt.name as table_name
+      `select tn.name as restaurant, tn.slug, o.name as outlet, o.address, o.service_charge_pct, o.kitchen_screen, o.feedback_enabled, dt.name as table_name
          from dining_tables dt join outlets o on o.id = dt.outlet_id join tenants tn on tn.id = dt.tenant_id where dt.id = $1`,
       [t.tableId],
     )).rows[0];
@@ -84,7 +84,18 @@ publicRouter.get("/t/:token", async (req, res) => {
     // Guests only see what is being served right now (e.g. Breakfast only in the morning).
     // Statuses the guest can see: with a kitchen screen also "Cooking" and "Ready".
     info.kitchen_screen = !!info.kitchen_screen && !!t.ent.features.kitchen_display;
-    return { info, menu: menu.filter((c) => c.items.length && c.open_now), order, openRequests: requests, onlinePay, branding, guestOrdering: t.ent.features.guest_ordering };
+    // Just paid and nothing new ordered: offer the guests their order's feedback link (for 45 minutes, unrated only).
+    const feedback = !order && t.ent.features.feedback && info.feedback_enabled
+      ? (await tx.query(
+          `select o.feedback_token as token, o.order_no from orders o
+            where o.table_id = $1 and o.status = 'paid' and o.closed_at > now() - interval '45 minutes'
+              and not exists (select 1 from feedback f where f.order_id = o.id)
+            order by o.closed_at desc limit 1`,
+          [t.tableId],
+        )).rows[0] ?? null
+      : null;
+    delete info.feedback_enabled;
+    return { info, feedback, menu: menu.filter((c) => c.items.length && c.open_now), order, openRequests: requests, onlinePay, branding, guestOrdering: t.ent.features.guest_ordering };
   });
   res.json(data);
 });

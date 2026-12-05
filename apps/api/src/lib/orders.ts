@@ -249,7 +249,8 @@ export async function getOrderDetail(tx: Tx, orderId: string) {
     `select o.*, t.name as table_name, w.name as waiter_name, ot.name as outlet_name, ot.code as outlet_code,
             ot.gstin as outlet_gstin, ot.address as outlet_address, tn.name as tenant_name,
             exists (select 1 from service_requests r where r.table_id = o.table_id and r.type = 'bill' and r.status = 'open') as bill_requested,
-            (ot.kitchen_screen and coalesce((select (e.features->>'kitchen_display')::boolean from tenant_entitlements(o.tenant_id) e), false)) as kitchen_screen
+            (ot.kitchen_screen and coalesce((select (e.features->>'kitchen_display')::boolean from tenant_entitlements(o.tenant_id) e), false)) as kitchen_screen,
+            (ot.feedback_enabled and coalesce((select (e.features->>'feedback')::boolean from tenant_entitlements(o.tenant_id) e), false)) as feedback_on
        from orders o
        join outlets ot on ot.id = o.outlet_id
        join tenants tn on tn.id = o.tenant_id

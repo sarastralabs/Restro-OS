@@ -22,6 +22,7 @@ import { downloadsRouter } from "./routes/downloads.ts";
 import { devicesRouter } from "./routes/devices.ts";
 import { dayRouter } from "./routes/dayclose.ts";
 import { analyticsRouter } from "./routes/analytics.ts";
+import { feedbackPublicRouter, feedbackRouter } from "./routes/feedback.ts";
 import { printAgentRouter, printersRouter, printRouter } from "./routes/printing.ts";
 
 export function createApp() {
@@ -54,7 +55,9 @@ export function createApp() {
   app.use("/orders", ordersRouter);
   app.use("/kds", kdsRouter);
   app.use("/reports", reportsRouter);
+  app.use("/public/feedback", feedbackPublicRouter);
   app.use("/public", publicRouter);
+  app.use("/feedback", feedbackRouter);
   app.use("/settings/payments", paymentSettingsRouter);
   app.use("/downloads", downloadsRouter);
   app.use("/devices", devicesRouter);

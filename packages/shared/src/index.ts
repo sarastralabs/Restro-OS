@@ -40,6 +40,7 @@ export const PERMISSIONS = [
   "day.close",
   "day.reopen",
   "printers.manage",
+  "feedback.manage",
 ] as const;
 export type Permission = (typeof PERMISSIONS)[number];
 
@@ -65,6 +66,7 @@ export const ROLE_DEFAULT_PERMISSIONS: Record<Role, readonly Permission[]> = {
     "cash.manage",
     "day.close",
     "printers.manage",
+    "feedback.manage",
   ],
   cashier: ["outlets.view", "menu.view", "orders.take", "billing.collect", "kds.view", "cash.manage", "day.close"],
   waiter: ["outlets.view", "menu.view", "orders.take"],
@@ -106,6 +108,7 @@ export const FEATURES = [
   { key: "reports", label: "Reports", description: "Sales, tax, top dishes and payment reports" },
   { key: "custom_branding", label: "Custom branding", description: "Restaurant's own logo, name and colour after sign-in" },
   { key: "day_close", label: "Day close", description: "Cash count, shift handover, cash-in/out entries and a locked business day with a day-end report" },
+  { key: "feedback", label: "Guest feedback", description: "Guests rate food, service and ambience after paying; low ratings alert the manager" },
 ] as const;
 export type FeatureKey = (typeof FEATURES)[number]["key"];
 export const FEATURE_KEYS = FEATURES.map((f) => f.key) as FeatureKey[];
@@ -206,7 +209,7 @@ export interface ComboChoice { groupId: string; itemIds: string[] }
 
 /** Realtime event pushed to staff screens (rooms per outlet) and guests (rooms per table). */
 export interface LiveEvent {
-  kind: "order" | "kot" | "item" | "request" | "menu" | "table" | "print";
+  kind: "order" | "kot" | "item" | "request" | "menu" | "table" | "print" | "feedback";
   outletId: string;
   orderId?: string;
   tableId?: string;

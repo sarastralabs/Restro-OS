@@ -3,6 +3,7 @@
 import type { Tx } from "../db.ts";
 import { EscPos, type PaperWidth } from "./escpos.ts";
 import { notFound } from "./http.ts";
+import { env } from "../env.ts";
 
 export interface Printer {
   id: string;
@@ -132,6 +133,13 @@ export function billTicket(width: PaperWidth, o: any, tz: string, opts: { duplic
   }
   p.feed(1);
   p.text("Thank you! Visit again.", { align: "center" });
+  if (o.feedback_on && o.feedback_token) {
+    const url = `${env.publicWebUrl.replace(/\/$/, "")}/f/${o.feedback_token}`;
+    p.rule();
+    p.text("How was your visit? Scan to rate us:", { align: "center" });
+    p.qr(url, width === 58 ? 4 : 6);
+    p.text(url, { align: "center" });
+  }
   return p.cut().build();
 }
 

@@ -111,6 +111,21 @@ export class EscPos {
     return this;
   }
 
+  /** A QR code (model 2), centred. Printers without QR support skip these commands. */
+  qr(data: string, moduleSize = 6) {
+    const bytes = Buffer.from(toAscii(data), "latin1");
+    const len = bytes.length + 3;
+    this.align("center");
+    this.raw(GS, 0x28, 0x6b, 0x04, 0x00, 0x31, 0x41, 0x32, 0x00); // model 2
+    this.raw(GS, 0x28, 0x6b, 0x03, 0x00, 0x31, 0x43, Math.max(1, Math.min(16, moduleSize))); // module size
+    this.raw(GS, 0x28, 0x6b, 0x03, 0x00, 0x31, 0x45, 0x31); // error correction M
+    this.raw(GS, 0x28, 0x6b, len & 0xff, len >> 8, 0x31, 0x50, 0x30);
+    this.parts.push(bytes);
+    this.raw(GS, 0x28, 0x6b, 0x03, 0x00, 0x31, 0x51, 0x30); // print
+    this.raw(0x0a);
+    return this.align("left");
+  }
+
   rule(ch = "-") {
     return this.write(ch.repeat(this.cols) + "\n");
   }

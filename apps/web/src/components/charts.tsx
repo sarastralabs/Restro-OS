@@ -290,3 +290,90 @@ export function DataTable({ head, rows }: { head: string[]; rows: (string | numb
     </details>
   );
 }
+
+/** Categorical series in fixed order (validated: blue, orange, aqua). */
+export const SERIES = ["#257de0", "#f47230", "#00b894"];
+
+/**
+ * A few lines over shared x points on a fixed scale (e.g. ratings 1–5), with a crosshair and direct labels at the
+ * line ends, nudged apart so they never overlap.
+ */
+export function MultiLines({ points, series, domain, format, height = 220, label }: {
+  points: string[];
+  series: { name: string; color: string; values: (number | null)[] }[];
+  domain: [number, number];
+  format: (n: number) => string;
+  height?: number;
+  label: string;
+}) {
+  const [ref, width] = useWidth<HTMLDivElement>();
+  const [hover, setHover] = useState<number | null>(null);
+  const pad = { l: 36, r: 84, t: 12, b: 22 };
+  const plotW = width - pad.l - pad.r, plotH = height - pad.t - pad.b;
+  const n = points.length;
+  const x = (i: number) => pad.l + (n <= 1 ? plotW / 2 : (i / (n - 1)) * plotW);
+  const y = (v: number) => pad.t + plotH - ((v - domain[0]) / (domain[1] - domain[0])) * plotH;
+  const ticks = Array.from({ length: domain[1] - domain[0] + 1 }, (_, i) => domain[0] + i);
+  // End labels: at each series' last value, pushed apart by at least 12px.
+  const ends = series.map((s) => {
+    const i = s.values.map((v, k) => (v === null ? -1 : k)).filter((k) => k >= 0).at(-1);
+    return { s, i, y: i === undefined ? null : y(s.values[i]!) };
+  }).filter((e) => e.y !== null).sort((a, b) => a.y! - b.y!);
+  for (let k = 1; k < ends.length; k++) if (ends[k].y! - ends[k - 1].y! < 12) ends[k].y = ends[k - 1].y! + 12;
+  const every = Math.max(1, Math.ceil(56 / Math.max(1, plotW / Math.max(1, n - 1))));
+  return (
+    <div ref={ref} className="relative w-full min-w-0" onPointerLeave={() => setHover(null)}>
+      {width > 0 && (
+        <svg width={width} height={height} role="img" aria-label={label}
+          onPointerMove={(e) => {
+            const box = e.currentTarget.getBoundingClientRect();
+            const i = n <= 1 ? 0 : Math.round(((e.clientX - box.left - pad.l) / plotW) * (n - 1));
+            setHover(i >= 0 && i < n ? i : null);
+          }}>
+          {ticks.map((t) => (
+            <g key={t}>
+              <line x1={pad.l} x2={width - pad.r} y1={y(t)} y2={y(t)} stroke={t === domain[0] ? VIZ.axis : VIZ.grid} />
+              <text x={pad.l - 6} y={y(t) + 3} textAnchor="end" fontSize={10} fill={VIZ.ink2}>{format(t)}</text>
+            </g>
+          ))}
+          {points.map((p, i) => ((n - 1 - i) % every === 0) && (
+            <text key={p} x={x(i)} y={height - 6} textAnchor="middle" fontSize={10} fill={VIZ.ink2}>{p}</text>
+          ))}
+          {series.map((s) => {
+            const d = s.values.map((v, i) => (v === null ? null : `${x(i)},${y(v)}`));
+            let path = "", pen = false;
+            d.forEach((pt) => { if (pt) { path += `${pen ? "L" : "M"}${pt} `; pen = true; } else pen = false; });
+            return (
+              <g key={s.name}>
+                <path d={path} fill="none" stroke={s.color} strokeWidth={2} strokeLinejoin="round" />
+                {/* A single point still shows as a dot. */}
+                {s.values.map((v, i) => v !== null && (n === 1 || (s.values[i - 1] ?? null) === null && (s.values[i + 1] ?? null) === null) && <circle key={i} cx={x(i)} cy={y(v)} r={4} fill={s.color} />)}
+              </g>
+            );
+          })}
+          {ends.map((e) => (
+            <text key={e.s.name} x={x(e.i!) + 8} y={e.y! + 4} fontSize={10} fill={VIZ.ink}>{e.s.name} {format(e.s.values[e.i!]!)}</text>
+          ))}
+          {hover !== null && (
+            <g>
+              <line x1={x(hover)} x2={x(hover)} y1={pad.t} y2={pad.t + plotH} stroke={VIZ.axis} />
+              {series.map((s) => s.values[hover] !== null && <circle key={s.name} cx={x(hover)} cy={y(s.values[hover]!)} r={4} fill={s.color} stroke="#fff" strokeWidth={2} />)}
+            </g>
+          )}
+        </svg>
+      )}
+      {hover !== null && width > 0 && (
+        <TipBox width={width} tip={{
+          x: x(hover), y: pad.t, content: (
+            <>
+              <b>{points[hover]}</b>
+              {series.map((s) => (
+                <div key={s.name} className="flex items-center gap-1.5"><span className="inline-block h-2 w-2 rounded-sm" style={{ background: s.color }} />{s.name}: {s.values[hover] === null ? "—" : format(s.values[hover]!)}</div>
+              ))}
+            </>
+          ),
+        }} />
+      )}
+    </div>
+  );
+}

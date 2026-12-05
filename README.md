@@ -80,7 +80,7 @@ pnpm dev
 
 The demo logins are listed at the top of `apps/api/scripts/seed.ts`.
 
-For demos of the Monthly dashboard, `pnpm db:seed:history` adds 13 months of Spice Garden sales: about 17,000 orders, busier at weekends and at dinner. The data is the same on every run. `pnpm db:seed:history --remove` takes them out again; it removes only rows tagged `demo-history`. `pnpm test` clears the Koramangala outlet's orders, so run `--remove` and then the seed again after testing.
+For demos of the Monthly and Feedback dashboards, `pnpm db:seed:history` adds 13 months of Spice Garden sales: about 17,000 orders, busier at weekends and at dinner, with guest ratings on about 3 in 10 of them. The data is the same on every run. `pnpm db:seed:history --remove` takes them out again; it removes only rows tagged `demo-history`. `pnpm test` clears the Koramangala outlet's orders, so run `--remove` and then the seed again after testing.
 
 ## Apps
 
@@ -300,6 +300,34 @@ Dashboard → **Monthly** (owner or manager, `reports.view`, plan feature **Repo
 
 Code: migration `019`, `apps/api/src/lib/analytics.ts`, `reportPdf.ts`, `monthlyReports.ts`, `mailer.ts`, `apps/api/src/routes/analytics.ts`, `apps/web/src/components/dashboard/MonthlyTab.tsx`, `apps/web/src/components/charts.tsx`. Test: `apps/api/test/analytics.test.ts` (figures checked against hand-computed numbers).
 
+## Guest feedback
+
+After paying, guests rate **food**, **service** and, if they ate in, **ambience**, on 1–5 stars. They can also tap 👍 or 👎 on the dishes they had, leave a comment, and add their name or phone number.
+
+- **Where guests are asked:**
+  - **The table's QR page,** for 45 minutes after the bill is paid, until someone rates it or the table orders again.
+  - **The bill:** a short link and a QR code to `/f/<token>`, on thermal bills (an ESC/POS QR code) and on the on-screen bill and receipt.
+
+  Each order has its own unguessable link. A rating is accepted once per order, only after payment, and for up to 7 days.
+- **Low ratings** (any score of 2 stars or less) open an alert:
+  - a red count on the dashboard's **Feedback** tab, which updates live;
+  - an email to the owner and that outlet's managers, if email is set up;
+  - the manager resolves it with a note ("called the guest, refunded the dal"), which is kept.
+- **Google reviews:** each outlet can save its Google review link (Dashboard → Feedback → settings).
+  - **Happy guests** (every score 4 or more, average 4.5 or more) are asked prominently to review on Google.
+  - **Every other guest** can still reach the link. Google's rules forbid offering reviews only to happy customers ("review gating"), so the link is never hidden from unhappy guests.
+  - Taps on the link are counted.
+- **Dashboard → Feedback** (owner or manager, `feedback.manage`):
+  - open alerts;
+  - overall rating, response rate, share of happy guests, low ratings, and taps through to Google;
+  - average food, service and ambience scores, and their weekly trend;
+  - **by waiter** (service score, low ratings);
+  - **by dish** (👍 and 👎, and the food score of the visits that included it);
+  - the latest comments.
+- **Switches:** feedback can be turned off per outlet. The plan feature **Guest feedback** (on in every plan) turns it off for the whole restaurant.
+
+Code: migration `020`, `apps/api/src/lib/feedback.ts`, `apps/api/src/routes/feedback.ts`, `apps/web/src/app/f/[token]/page.tsx`, `apps/web/src/components/dashboard/FeedbackTab.tsx`. Test: `apps/api/test/feedback.test.ts`.
+
 ## Thermal printing
 
 KOTs and bills print directly on ESC/POS thermal printers (58 mm or 80 mm) through the **desktop app** at the outlet.
@@ -400,3 +428,6 @@ Default permissions are in `packages/shared/src/index.ts`. Owners can override t
 | GET | `/analytics/monthly?month=YYYY-MM[&outletId=]`, `/analytics/monthly.pdf` | `reports.view` |
 | GET, PUT | `/analytics/report-settings` | Owner (`settings.manage`) |
 | POST | `/analytics/report-settings/send` | Owner (`settings.manage`) |
+| GET, POST | `/public/feedback/:token`, `/public/feedback/:token/google` | Guests (the link on their bill) |
+| GET | `/feedback/summary`, `/feedback/list`, `/feedback/alerts/count`, `/feedback/settings` | `feedback.manage` (owner, manager) |
+| POST, PUT | `/feedback/:id/resolve`, `/feedback/settings` | `feedback.manage` |

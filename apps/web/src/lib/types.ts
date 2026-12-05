@@ -91,6 +91,9 @@ export interface Payment { id: string; method: PaymentMethod; amount: string; ti
 export interface Order {
   id: string;
   outlet_id: string;
+  /** Guest feedback is on at this outlet: the bill carries a link to rate the visit. */
+  feedback_on?: boolean;
+  feedback_token?: string;
   order_no: number;
   type: OrderType;
   source: string;

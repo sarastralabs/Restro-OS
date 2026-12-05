@@ -72,7 +72,7 @@ before(async () => {
   await cleanup();
   // Test staff at Koramangala (and one at Indiranagar only).
   await withContext(SUPER, async (tx) => {
-    for (const [key, role, pin, outlet, code] of [["waiter", "waiter", "48101", kor, "882901"], ["cashier", "cashier", "48102", kor, null], ["kitchen", "kitchen", "48103", kor, null], ["elsewhere", "waiter", "48104", ind, "881901"]] as const) {
+    for (const [key, role, pin, outlet, code] of [["waiter", "waiter", "4811", kor, "882901"], ["cashier", "cashier", "4812", kor, null], ["kitchen", "kitchen", "4813", kor, null], ["elsewhere", "waiter", "4814", ind, "881901"]] as const) {
       const u = (await tx.query(
         "insert into users (tenant_id, name, role, pin_lookup, staff_code) values ($1, $2, $3, $4, $5) returning id",
         [spiceId, `Test ${key}`, role, pinLookup(spiceId, pin), code],
@@ -130,7 +130,7 @@ describe("the staff clock on the counter", () => {
     assert.equal(r.status, 200, JSON.stringify(r.body));
     assert.equal(r.body.person.name, "Test waiter");
     assert.equal(r.body.open, null);
-    assert.equal((await call("/staff/clock/identify", { method: "POST", token: counter, body: { outletId: kor, pin: "99999" } })).status, 422, "a wrong PIN, not a signed-out counter");
+    assert.equal((await call("/staff/clock/identify", { method: "POST", token: counter, body: { outletId: kor, pin: "9998" } })).status, 422, "a wrong PIN, not a signed-out counter");
     assert.equal((await call("/staff/clock/identify", { method: "POST", token: counter, body: { outletId: kor, pin: people.elsewhere.pin } })).status, 422, "works at Indiranagar");
     assert.equal((await call("/staff/clock/identify", { method: "POST", token: counter, body: { outletId: kor, pin: "6666" } })).status, 422, "the counter's own PIN is not a person");
     assert.equal((await call("/staff/clock/identify", { method: "POST", token: counter, body: { outletId: ind, pin: people.elsewhere.pin } })).status, 403, "this counter is Koramangala's");
@@ -367,7 +367,7 @@ describe("permissions", () => {
   });
 
   it("8 wrong PINs lock the clock on that counter for 15 minutes", async () => {
-    for (let i = 0; i < 8; i++) await call("/staff/clock/identify", { method: "POST", token: counter, body: { outletId: kor, pin: "11119" } });
+    for (let i = 0; i < 8; i++) await call("/staff/clock/identify", { method: "POST", token: counter, body: { outletId: kor, pin: "1190" } });
     const r = await call("/staff/clock/identify", { method: "POST", token: counter, body: { outletId: kor, pin: people.waiter.pin } });
     assert.equal(r.status, 429);
     assert.match(r.body.error, /Too many wrong PINs/);

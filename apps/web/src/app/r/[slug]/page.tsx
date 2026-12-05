@@ -81,10 +81,16 @@ export default function RestaurantLoginPage() {
 
   function submitPin(e?: FormEvent) {
     e?.preventDefault();
-    if (pin.length < 4) return;
+    if (pin.length < 4 || busy) return;
     localStorage.setItem(outletKey, outletCode);
     signIn("/auth/pin-login", { tenantSlug: slug, outletCode: device?.outlet.code ?? outletCode, pin, device: "desktop", deviceToken: device?.deviceToken });
   }
+
+  // The 4th digit signs in (a wrong PIN clears the pad for another try).
+  useEffect(() => {
+    if (pin.length === 4 && (device || outletCode)) submitPin();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [pin]);
 
   if (missing) {
     return (
@@ -137,8 +143,8 @@ export default function RestaurantLoginPage() {
           )}
           <div>
             <div className="mb-3 flex justify-center gap-3" aria-label={`${pin.length} digits entered`}>
-              {/* 4 dots for a 4-digit PIN; a 5th and 6th appear only if typed (PINs can be 4 to 6 digits). */}
-              {Array.from({ length: Math.max(4, pin.length) }, (_, i) => (
+              {/* PINs are 4 digits. */}
+              {Array.from({ length: 4 }, (_, i) => (
                 <span key={i} className={`h-3.5 w-3.5 rounded-full ${i < pin.length ? "bg-stone-900" : "bg-stone-300"}`} />
               ))}
             </div>
@@ -149,14 +155,14 @@ export default function RestaurantLoginPage() {
               autoComplete="off"
               className="sr-only"
               value={pin}
-              onChange={(e) => setPin(e.target.value.replace(/\D/g, "").slice(0, 6))}
+              onChange={(e) => setPin(e.target.value.replace(/\D/g, "").slice(0, 4))}
             />
             <div className="grid grid-cols-3 gap-2">
               {["1", "2", "3", "4", "5", "6", "7", "8", "9", "clear", "0", "back"].map((k) => (
                 <button
                   key={k}
                   type="button"
-                  onClick={() => setPin((p) => (k === "clear" ? "" : k === "back" ? p.slice(0, -1) : (p + k).slice(0, 6)))}
+                  onClick={() => setPin((p) => (k === "clear" ? "" : k === "back" ? p.slice(0, -1) : (p + k).slice(0, 4)))}
                   className={`h-14 rounded-xl text-lg font-medium ${k.length > 1 ? "text-sm text-stone-500 hover:bg-stone-100" : "bg-white shadow-sm ring-1 ring-stone-200 hover:bg-stone-50"}`}
                 >
                   {k === "clear" ? "Clear" : k === "back" ? "⌫" : k}

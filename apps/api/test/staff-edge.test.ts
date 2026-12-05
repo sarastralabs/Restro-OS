@@ -49,7 +49,7 @@ before(async () => {
   ind = outlets.find((x: any) => x.code === "BLR-IND").id;
   await cleanup();
   await withContext(SUPER, async (tx) => {
-    for (const [key, role, pin] of [["night", "waiter", "57101"], ["leaver", "cashier", "57102"], ["mover", "waiter", "57103"], ["double", "waiter", "57104"]] as const) {
+    for (const [key, role, pin] of [["night", "waiter", "5711"], ["leaver", "cashier", "5712"], ["mover", "waiter", "5713"], ["double", "waiter", "5714"]] as const) {
       const u = (await tx.query("insert into users (tenant_id, name, role, pin_lookup) values ($1, $2, $3, $4) returning id", [spiceId, `Edge ${key}`, role, pinLookup(spiceId, pin)])).rows[0];
       await tx.query("insert into user_outlets (tenant_id, user_id, outlet_id) values ($1, $2, $3)", [spiceId, u.id, kor]);
       staff[key] = { id: u.id, pin };

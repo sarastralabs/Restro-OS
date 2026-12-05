@@ -60,7 +60,7 @@ async function identify(req: Request, tx: Tx, outletId: string, pin: string) {
   return u as { id: string; name: string; role: string; staff_code: string | null };
 }
 
-const clockBase = z.object({ outletId: uuid, pin: z.string().regex(/^\d{4,6}$/, "PIN must be 4 to 6 digits") });
+const clockBase = z.object({ outletId: uuid, pin: z.string().regex(/^\d{4}$/, "PIN must be 4 digits") });
 
 /** The counter's clock: the outlet is the counter's own, or one the signed-in manager works at. */
 function clockOutlet(req: Request, outletId: string) {

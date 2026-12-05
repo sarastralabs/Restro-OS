@@ -34,7 +34,7 @@ usersRouter.get("/", requirePermission("users.view"), async (req, res) => {
   res.json({ users });
 });
 
-const pin = z.string().regex(/^\d{4,6}$/, "PIN must be 4 to 6 digits");
+const pin = z.string().regex(/^\d{4}$/, "PIN must be 4 digits");
 
 const createSchema = z
   .object({

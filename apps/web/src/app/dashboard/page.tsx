@@ -287,10 +287,10 @@ function OutletPin({ kind, outlet, onSaved }: { kind: "counter" | "kitchen"; out
             type="password"
             inputMode="numeric"
             autoComplete="new-password"
-            pattern="\d{4,6}"
-            maxLength={6}
+            pattern="\d{4}"
+            maxLength={4}
             required
-            placeholder="4–6 digits"
+            placeholder="4 digits"
             value={pin}
             onChange={(e) => setPin(e.target.value.replace(/\D/g, ""))}
             aria-label={`${kind === "counter" ? "Counter" : "Kitchen"} PIN for ${outlet.name}`}
@@ -407,14 +407,14 @@ function StaffForm({ roles, outlets, onDone }: { roles: readonly TenantRole[]; o
         </div>
         <div className="grid gap-4 md:grid-cols-3">
           {isStaff ? (
-            <Field label="PIN" hint="4–6 digits, unique in your restaurant">
-              <Input name="pin" inputMode="numeric" pattern="\d{4,6}" maxLength={6} required />
+            <Field label="PIN" hint="4 digits, unique in your restaurant">
+              <Input name="pin" inputMode="numeric" pattern="\d{4}" maxLength={4} required />
             </Field>
           ) : (
             <>
               <Field label="Email"><Input name="email" type="email" required /></Field>
               <Field label="Temporary password" hint="At least 8 characters"><Input name="password" type="password" minLength={8} required /></Field>
-              <Field label="PIN (optional)" hint="For signing in at the POS"><Input name="pin" inputMode="numeric" pattern="\d{4,6}" maxLength={6} /></Field>
+              <Field label="PIN (optional)" hint="For signing in at the POS"><Input name="pin" inputMode="numeric" pattern="\d{4}" maxLength={4} /></Field>
             </>
           )}
         </div>

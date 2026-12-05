@@ -206,7 +206,7 @@ function createWindow() {
     win.webContents.once("did-finish-load", async () => {
       await new Promise((r) => setTimeout(r, 4000));
       // Optional: sign in with a staff PIN through the real page, to check the outlet lock end to end.
-      if (process.env.RESTRO_SMOKE_PIN && /^\d{4,6}$/.test(process.env.RESTRO_SMOKE_PIN)) {
+      if (process.env.RESTRO_SMOKE_PIN && /^\d{4}$/.test(process.env.RESTRO_SMOKE_PIN)) {
         // Start signed out, on this computer's sign-in page.
         await win.webContents.executeJavaScript("localStorage.removeItem('ros.token'); localStorage.removeItem('ros.user');");
         await win.loadURL(new URL(`/r/${loadDevice().restaurant.slug}`, WEB).toString());

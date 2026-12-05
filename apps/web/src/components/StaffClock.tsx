@@ -57,6 +57,12 @@ export function StaffClock({ outletId, onBack }: { outletId: string; onBack: () 
     }
   }
 
+  // The 4th digit goes straight on (a wrong PIN clears the pad).
+  useEffect(() => {
+    if (!view && pin.length === 4 && !busy) identify();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [pin]);
+
   async function identify() {
     const v = await send<View>("/staff/clock/identify", {});
     if (v) setView(v); else setPin("");
@@ -86,17 +92,17 @@ export function StaffClock({ outletId, onBack }: { outletId: string; onBack: () 
         <Card>
           <form className="mx-auto max-w-xs space-y-4 py-2" onSubmit={(e) => { e.preventDefault(); if (pin.length >= 4) identify(); }}>
             <div className="flex justify-center gap-3" aria-label={`${pin.length} digits entered`}>
-              {/* 4 dots for a 4-digit PIN; a 5th and 6th appear only if typed (PINs can be 4 to 6 digits). */}
-              {Array.from({ length: Math.max(4, pin.length) }, (_, i) => (
+              {/* PINs are 4 digits. */}
+              {Array.from({ length: 4 }, (_, i) => (
                 <span key={i} className={`h-3.5 w-3.5 rounded-full ${i < pin.length ? "bg-stone-900" : "bg-stone-300"}`} />
               ))}
             </div>
             <input aria-label="Your PIN" type="password" inputMode="numeric" autoComplete="off" className="sr-only" autoFocus
-              value={pin} onChange={(e) => setPin(e.target.value.replace(/\D/g, "").slice(0, 6))} />
+              value={pin} onChange={(e) => setPin(e.target.value.replace(/\D/g, "").slice(0, 4))} />
             <div className="grid grid-cols-3 gap-2">
               {["1", "2", "3", "4", "5", "6", "7", "8", "9", "clear", "0", "back"].map((k) => (
                 <button key={k} type="button" aria-label={k === "clear" ? "Clear" : k === "back" ? "Delete" : k}
-                  onClick={() => setPin((p) => (k === "clear" ? "" : k === "back" ? p.slice(0, -1) : (p + k).slice(0, 6)))}
+                  onClick={() => setPin((p) => (k === "clear" ? "" : k === "back" ? p.slice(0, -1) : (p + k).slice(0, 4)))}
                   className={`h-16 rounded-xl text-xl font-medium ${k.length > 1 ? "text-sm text-stone-500 hover:bg-stone-100" : "bg-white shadow-sm ring-1 ring-stone-200 hover:bg-stone-50"}`}>
                   {k === "clear" ? "Clear" : k === "back" ? "⌫" : k}
                 </button>

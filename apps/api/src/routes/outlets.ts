@@ -112,7 +112,7 @@ async function saveOutletPin(tx: Tx, tenantId: string, outletId: string, kind: "
   await tx.query("insert into user_outlets (tenant_id, user_id, outlet_id) values ($1, $2, $3)", [tenantId, u.id, outletId]);
 }
 
-const pinBody = z.object({ pin: z.string().regex(/^\d{4,6}$/, "PIN must be 4 to 6 digits") });
+const pinBody = z.object({ pin: z.string().regex(/^\d{4}$/, "PIN must be 4 digits") });
 
 /** The outlet's counter PIN: signs in the desktop app at this outlet to the Counter. */
 outletsRouter.put("/:id/counter-pin", requirePermission("outlets.manage"), async (req, res) => {

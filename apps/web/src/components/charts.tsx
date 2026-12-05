@@ -21,12 +21,13 @@ export const VIZ = {
   empty: "#f3f3f3",
 };
 
+/** The space a chart has. 0 until measured: a chart draws nothing before then, so it never pushes its card wider. */
 function useWidth<T extends HTMLElement>() {
   const ref = useRef<T>(null);
-  const [w, setW] = useState(600);
+  const [w, setW] = useState(0);
   useEffect(() => {
     if (!ref.current) return;
-    const ro = new ResizeObserver(([e]) => setW(Math.max(240, Math.floor(e.contentRect.width))));
+    const ro = new ResizeObserver(([e]) => setW(Math.max(200, Math.floor(e.contentRect.width))));
     ro.observe(ref.current);
     return () => ro.disconnect();
   }, []);
@@ -89,9 +90,12 @@ export function ColumnChart({ data, format, height = 200, label }: {
   const slot = plotW / Math.max(1, data.length);
   const bw = Math.min(24, slot * 0.62);
   const y = (v: number) => pad.t + plotH - (v / max) * plotH;
+  // Labels need about 40px each: on a narrow screen, every second or third one, always keeping the last.
+  const every = Math.max(1, Math.ceil(40 / slot));
+  const showLabel = (i: number) => (data.length - 1 - i) % every === 0;
   return (
-    <div ref={ref} className="relative" onPointerLeave={() => setTip(null)}>
-      <svg width={width} height={height} role="img" aria-label={label}>
+    <div ref={ref} className="relative w-full min-w-0" onPointerLeave={() => setTip(null)}>
+      {width > 0 && <svg width={width} height={height} role="img" aria-label={label}>
         {ts.map((t) => (
           <g key={t}>
             <line x1={pad.l} x2={width - pad.r} y1={y(t)} y2={y(t)} stroke={t === 0 ? VIZ.axis : VIZ.grid} strokeWidth={1} />
@@ -105,7 +109,7 @@ export function ColumnChart({ data, format, height = 200, label }: {
             <g key={d.key}>
               {h > 0 && <path d={columnPath(x, y(d.value), bw, h)} fill={d.highlight ? VIZ.accent : VIZ.context} />}
               {d.highlight && d.value > 0 && <text x={x + bw / 2} y={y(d.value) - 6} textAnchor="middle" fontSize={11} fontWeight={600} fill={VIZ.ink}>{format(d.value)}</text>}
-              {(data.length <= 14 || i % 2 === data.length % 2) && (
+              {showLabel(i) && (
                 <text x={pad.l + slot * i + slot / 2} y={height - 6} textAnchor="middle" fontSize={10} fill={VIZ.ink2}>{d.label}</text>
               )}
               {/* Hit target: the whole slot, taller than the mark. */}
@@ -117,7 +121,7 @@ export function ColumnChart({ data, format, height = 200, label }: {
             </g>
           );
         })}
-      </svg>
+      </svg>}
       <TipBox tip={tip} width={width} />
     </div>
   );
@@ -146,8 +150,8 @@ export function DailyLines({ data, format, curLabel, prevLabel, height = 220 }: 
   const lastPrev = [...data].reverse().find((d) => d.prevSales !== null);
   const h = hover === null ? null : data[hover];
   return (
-    <div ref={ref} className="relative" onPointerLeave={() => setHover(null)}>
-      <svg width={width} height={height} role="img" aria-label={`Daily net sales, ${curLabel} and ${prevLabel}`}
+    <div ref={ref} className="relative w-full min-w-0" onPointerLeave={() => setHover(null)}>
+      {width > 0 && <svg width={width} height={height} role="img" aria-label={`Daily net sales, ${curLabel} and ${prevLabel}`}
         onPointerMove={(e) => {
           const box = e.currentTarget.getBoundingClientRect();
           const day = Math.round(((e.clientX - box.left - pad.l) / plotW) * (n - 1)) + 1;
@@ -174,7 +178,7 @@ export function DailyLines({ data, format, curLabel, prevLabel, height = 220 }: 
             {h.sales !== null && <circle cx={x(h.day)} cy={y(h.sales)} r={4} fill={VIZ.accent} stroke="#fff" strokeWidth={2} />}
           </g>
         )}
-      </svg>
+      </svg>}
       {h && (
         <TipBox width={width} tip={{
           x: x(h.day), y: pad.t, content: (
@@ -205,8 +209,8 @@ export function Heatmap({ cells, format }: { cells: { dow: number; hour: number;
   const ch = 22;
   const color = (n: number) => (n <= 0 ? VIZ.empty : VIZ.ramp[Math.min(VIZ.ramp.length - 1, Math.floor((n / max) * VIZ.ramp.length - 1e-9))]);
   return (
-    <div ref={ref} className="relative" onPointerLeave={() => setTip(null)}>
-      <svg width={width} height={7 * ch + 22} role="img" aria-label="Orders by weekday and hour">
+    <div ref={ref} className="relative w-full min-w-0" onPointerLeave={() => setTip(null)}>
+      {width > 0 && <svg width={width} height={7 * ch + 22} role="img" aria-label="Orders by weekday and hour">
         {DOW.map((d, r) => (
           <text key={d} x={0} y={r * ch + ch / 2 + 4} fontSize={10} fill={VIZ.ink2}>{d}</text>
         ))}
@@ -224,7 +228,7 @@ export function Heatmap({ cells, format }: { cells: { dow: number; hour: number;
               }} />
           );
         }))}
-      </svg>
+      </svg>}
       <div className="mt-1 flex items-center gap-2 text-xs text-stone-500">
         Fewer
         {VIZ.ramp.map((c) => <span key={c} className="inline-block h-2.5 w-5 rounded-sm" style={{ background: c }} />)}

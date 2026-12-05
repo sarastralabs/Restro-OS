@@ -139,7 +139,7 @@ export function MonthlyTab({ user }: { user: SessionUser }) {
           {r.byOutlet.length > 1 && (
             <Card title="Outlets compared">
               <div className="overflow-x-auto">
-                <table className="w-full text-sm">
+                <table className="w-full min-w-[760px] text-sm">
                   <thead className="text-left text-xs uppercase tracking-wide text-stone-500">
                     <tr><th className="pb-2">Outlet</th><th className="pb-2">Share of sales</th><th className="pb-2 text-right">Net sales</th><th className="pb-2 text-right">vs last month</th><th className="pb-2 text-right">vs last year</th><th className="pb-2 text-right">Orders</th><th className="pb-2 text-right">Avg bill</th><th className="pb-2 text-right" title="Dine-in bills per table per trading day">Table turns/day</th><th className="pb-2 text-right" title="Seated to paid, excluding bills settled within 5 minutes">Avg dine-in time</th></tr>
                   </thead>
@@ -190,23 +190,23 @@ export function MonthlyTab({ user }: { user: SessionUser }) {
           <div className="grid gap-4 lg:grid-cols-2">
             <Card title="Best dishes">
               {r.bestDishes.length === 0 ? <p className="text-sm text-stone-500">No dishes sold.</p> : (
-                <table className="w-full text-sm">
+                <div className="overflow-x-auto"><table className="w-full min-w-[420px] text-sm [&_td+td]:pl-4 [&_th+th]:pl-4">
                   <thead className="text-left text-xs uppercase tracking-wide text-stone-500"><tr><th className="pb-2">Dish</th><th className="pb-2 text-right">Sales</th><th className="pb-2 text-right">Qty</th><th className="pb-2 text-right">vs last month</th></tr></thead>
                   <tbody className="divide-y divide-stone-100">
                     {r.bestDishes.map((d) => <tr key={d.name}><td className="py-1.5">{d.name}</td><td className="py-1.5 text-right tabular-nums">{inr0(d.sales)}</td><td className="py-1.5 text-right tabular-nums">{d.qty}</td><td className="py-1.5 text-right"><Delta now={d.qty} before={d.prevQty} label="" /></td></tr>)}
                   </tbody>
-                </table>
+                </table></div>
               )}
             </Card>
             <Card title="Slowest dishes">
               {r.worstDishes.length === 0 ? <p className="text-sm text-stone-500">Not enough history yet: dishes count here once they have been on the menu for 7 days.</p> : (
                 <>
-                  <table className="w-full text-sm">
+                  <div className="overflow-x-auto"><table className="w-full min-w-[420px] text-sm [&_td+td]:pl-4 [&_th+th]:pl-4">
                     <thead className="text-left text-xs uppercase tracking-wide text-stone-500"><tr><th className="pb-2">Dish</th><th className="pb-2">Category</th><th className="pb-2 text-right">Qty</th><th className="pb-2 text-right">Sales</th></tr></thead>
                     <tbody className="divide-y divide-stone-100">
-                      {r.worstDishes.map((d) => <tr key={d.name}><td className="py-1.5">{d.name}</td><td className="py-1.5 text-stone-500">{d.category ?? "—"}</td><td className="py-1.5 text-right tabular-nums">{d.qty}{d.qty === 0 && <Badge tone="red">none sold</Badge>}</td><td className="py-1.5 text-right tabular-nums">{inr0(d.sales)}</td></tr>)}
+                      {r.worstDishes.map((d) => <tr key={d.name}><td className="py-1.5">{d.name}</td><td className="py-1.5 text-stone-500">{d.category ?? "—"}</td><td className="py-1.5 text-right tabular-nums">{d.qty}{d.qty === 0 && <> <Badge tone="red">none sold</Badge></>}</td><td className="py-1.5 text-right tabular-nums">{inr0(d.sales)}</td></tr>)}
                     </tbody>
-                  </table>
+                  </table></div>
                   <p className="mt-2 text-xs text-stone-500">Dishes on the menu for at least 7 days that sold least. Worth a look: rename, re-price, promote or retire.</p>
                 </>
               )}

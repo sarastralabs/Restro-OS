@@ -72,8 +72,9 @@ export function PinScreen({ onSignedIn }: { onSignedIn: (token: string, staff: S
 
         <Text style={[st.label, { marginTop: 18 }]}>PIN</Text>
         <View style={st.dots} accessibilityLabel={`${pin.length} digits entered`}>
-          {Array.from({ length: 6 }, (_, i) => (
-            <View key={i} style={[st.dot, { backgroundColor: i < pin.length ? colors.ink : i < 4 ? "#d6d3d1" : "#e7e5e4" }]} />
+          {/* 4 dots for a 4-digit PIN; a 5th and 6th appear only if typed (PINs can be 4 to 6 digits). */}
+          {Array.from({ length: Math.max(4, pin.length) }, (_, i) => (
+            <View key={i} style={[st.dot, { backgroundColor: i < pin.length ? colors.ink : "#d6d3d1" }]} />
           ))}
         </View>
         <ErrorText message={error} />

@@ -86,8 +86,9 @@ export function StaffClock({ outletId, onBack }: { outletId: string; onBack: () 
         <Card>
           <form className="mx-auto max-w-xs space-y-4 py-2" onSubmit={(e) => { e.preventDefault(); if (pin.length >= 4) identify(); }}>
             <div className="flex justify-center gap-3" aria-label={`${pin.length} digits entered`}>
-              {Array.from({ length: 6 }, (_, i) => (
-                <span key={i} className={`h-3.5 w-3.5 rounded-full ${i < pin.length ? "bg-stone-900" : i < 4 ? "bg-stone-300" : "bg-stone-200"}`} />
+              {/* 4 dots for a 4-digit PIN; a 5th and 6th appear only if typed (PINs can be 4 to 6 digits). */}
+              {Array.from({ length: Math.max(4, pin.length) }, (_, i) => (
+                <span key={i} className={`h-3.5 w-3.5 rounded-full ${i < pin.length ? "bg-stone-900" : "bg-stone-300"}`} />
               ))}
             </div>
             <input aria-label="Your PIN" type="password" inputMode="numeric" autoComplete="off" className="sr-only" autoFocus

@@ -41,6 +41,8 @@ export const PERMISSIONS = [
   "day.reopen",
   "printers.manage",
   "feedback.manage",
+  "staff.manage",
+  "staff.clock",
 ] as const;
 export type Permission = (typeof PERMISSIONS)[number];
 
@@ -67,8 +69,10 @@ export const ROLE_DEFAULT_PERMISSIONS: Record<Role, readonly Permission[]> = {
     "day.close",
     "printers.manage",
     "feedback.manage",
+    "staff.manage",
+    "staff.clock",
   ],
-  cashier: ["outlets.view", "menu.view", "orders.take", "billing.collect", "kds.view", "cash.manage", "day.close"],
+  cashier: ["outlets.view", "menu.view", "orders.take", "billing.collect", "kds.view", "cash.manage", "day.close", "staff.clock"],
   waiter: ["outlets.view", "menu.view", "orders.take"],
   kitchen: ["outlets.view", "menu.view", "kds.view"],
 };
@@ -108,6 +112,7 @@ export const FEATURES = [
   { key: "reports", label: "Reports", description: "Sales, tax, top dishes and payment reports" },
   { key: "custom_branding", label: "Custom branding", description: "Restaurant's own logo, name and colour after sign-in" },
   { key: "day_close", label: "Day close", description: "Cash count, shift handover, cash-in/out entries and a locked business day with a day-end report" },
+  { key: "staff", label: "Staff management", description: "Rosters, clock in/out with PIN, attendance, leave, tip pooling, staff performance and payroll export" },
   { key: "feedback", label: "Guest feedback", description: "Guests rate food, service and ambience after paying; low ratings alert the manager" },
 ] as const;
 export type FeatureKey = (typeof FEATURES)[number]["key"];

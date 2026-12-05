@@ -256,11 +256,13 @@ describe("the dashboard", () => {
     assert.equal(open.length, 1);
     assert.deepEqual(open[0].disliked, ["Dal Makhani"]);
     assert.equal(open[0].guest_phone, "+91 98450 12345");
-    assert.equal((await call("/feedback/alerts/count", { token: manager })).body.open, 1);
+    // The badge counts every outlet the manager works at (demo data may add more): resolving takes one off.
+    const before = (await call("/feedback/alerts/count", { token: manager })).body.open;
+    assert.ok(before >= 1);
     assert.equal((await call(`/feedback/${open[0].id}/resolve`, { method: "POST", token: manager, body: { note: "" } })).status, 400);
     assert.equal((await call(`/feedback/${open[0].id}/resolve`, { method: "POST", token: manager, body: { note: "Called the guest, refunded the dal" } })).status, 200);
     assert.equal((await call(`/feedback/${open[0].id}/resolve`, { method: "POST", token: manager, body: { note: "again" } })).status, 409);
-    assert.equal((await call("/feedback/alerts/count", { token: manager })).body.open, 0);
+    assert.equal((await call("/feedback/alerts/count", { token: manager })).body.open, before - 1);
     const low = (await call(`/feedback/list?outletId=${kor}&filter=low`, { token: manager })).body.feedback;
     assert.equal(low[0].alert_status, "resolved");
     assert.equal(low[0].resolution_note, "Called the guest, refunded the dal");

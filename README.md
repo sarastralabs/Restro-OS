@@ -300,6 +300,39 @@ Dashboard → **Monthly** (owner or manager, `reports.view`, plan feature **Repo
 
 Code: migration `019`, `apps/api/src/lib/analytics.ts`, `reportPdf.ts`, `monthlyReports.ts`, `mailer.ts`, `apps/api/src/routes/analytics.ts`, `apps/web/src/components/dashboard/MonthlyTab.tsx`, `apps/web/src/components/charts.tsx`. Test: `apps/api/test/analytics.test.ts` (figures checked against hand-computed numbers).
 
+## Staff management
+
+Rosters, attendance, leave, tip pooling, staff performance and payroll. The plan feature is **Staff management** (on in every plan).
+
+- **Staff clock** (counter → **Staff clock**, `staff.clock`):
+  - **Who:** staff type their own PIN. It identifies them, and they must work at this outlet. The outlet's counter and kitchen PINs are not people and don't work.
+  - **What they can do:** clock in or out, see their shifts for the next 7 days, ask for leave (casual, sick, earned or unpaid; whole days or a half day), and cancel a request still waiting.
+  - **Privacy:** nothing stays signed in. The screen clears 5 seconds after clocking in or out, and after 30 seconds without a tap.
+  - **Mistyped PINs:** 8 wrong PINs lock the clock on that counter for 15 minutes. A wrong PIN never signs the counter itself out.
+- **Dashboard → Team** (owner or manager, `staff.manage`):
+  - **Roster:** a week as a staff × days grid. Shifts can run past midnight; overlapping shifts and shifts on approved leave are refused. **Copy last week** skips anything that would clash and lists it. Leave shows in the grid.
+  - **Attendance:**
+    - hours per person, split into regular and overtime;
+    - starts more than 10 minutes after the rostered start;
+    - clock-ins with no clock-out after 16 hours;
+    - rostered shifts nobody clocked in for.
+
+    Managers add missed time or correct an entry, always with a note. The old and new times go to the activity log. Entries can't overlap, can't be in the future, and can't be longer than 24 hours.
+  - **Leave:** requests waiting for a decision come first, with a count on the tab. Managers approve, or turn down with a reason; nobody decides their own leave. A manager can also enter leave for someone, approved straight away. Requests show whether they have rostered shifts on those days.
+  - **Tips:** an outlet's tips for a period, shared by hours clocked × a weight per role (default waiter 1, cashier 0.5, kitchen 0.5, manager 0). Shares are rounded to the paisa and always add up to the total exactly. **Share and lock** finalises a period, which then feeds payroll. Locked periods can't overlap; **Undo** reopens one, and the undo is logged.
+  - **Performance**, per person:
+    - paid orders they took or entered, sales, average bill, hours, and sales per hour;
+    - dishes they voided after the kitchen had them;
+    - discounts they gave: paid orders whose final discount they set, and the amount;
+    - orders they cancelled;
+    - the guest service rating on their tables (from Guest feedback).
+  - **Payroll:** days worked, regular and overtime hours, hourly rate, regular and overtime pay, tips (locked shares), and paid and unpaid leave days. **Download CSV** exports it for the accountant; cells that look like spreadsheet formulas are exported as text. Pay is worked out only for staff with an hourly rate (set on the Payroll view).
+  - **Settings** (owner only): overtime starts after N hours a day (default 9), paid at N× (default 2×, as many states set under the Shops & Establishments Acts); tip weights per role.
+- **Definitions:** a shift's hours belong to the day it started, in the outlet's time zone. Overtime is each day's hours past the threshold.
+- **Not built yet:** clocking in from the waiter's phone app. Waiters use the counter's Staff clock.
+
+Code: migration `021`, `apps/api/src/lib/staff.ts`, `apps/api/src/routes/staff.ts`, `apps/web/src/components/StaffClock.tsx`, `apps/web/src/components/dashboard/TeamTab.tsx`. Test: `apps/api/test/staff.test.ts`.
+
 ## Guest feedback
 
 After paying, guests rate **food**, **service** and, if they ate in, **ambience**, on 1–5 stars. They can also tap 👍 or 👎 on the dishes they had, leave a comment, and add their name or phone number.
@@ -431,3 +464,6 @@ Default permissions are in `packages/shared/src/index.ts`. Owners can override t
 | GET, POST | `/public/feedback/:token`, `/public/feedback/:token/google` | Guests (the link on their bill) |
 | GET | `/feedback/summary`, `/feedback/list`, `/feedback/alerts/count`, `/feedback/settings` | `feedback.manage` (owner, manager) |
 | POST, PUT | `/feedback/:id/resolve`, `/feedback/settings` | `feedback.manage` |
+| POST | `/staff/clock/identify`, `/staff/clock`, `/staff/clock/leave`, `/staff/clock/leave/:id/cancel` | `staff.clock` (the counter), with the person's PIN |
+| GET, PUT, POST, PATCH, DELETE | `/staff/people`, `/staff/roster…`, `/staff/attendance…`, `/staff/leave…`, `/staff/tips…`, `/staff/performance`, `/staff/payroll` | `staff.manage` (owner, manager) |
+| GET, PUT | `/staff/settings` | Read: `staff.manage`; change: owner |

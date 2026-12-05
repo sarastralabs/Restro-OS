@@ -77,6 +77,8 @@ const PERMISSION_FEATURE: Partial<Record<Permission, FeatureKey>> = {
   "day.close": "day_close",
   "day.reopen": "day_close",
   "feedback.manage": "feedback",
+  "staff.manage": "staff",
+  "staff.clock": "staff",
 };
 
 export async function requireAuth(req: Request, _res: Response, next: NextFunction) {

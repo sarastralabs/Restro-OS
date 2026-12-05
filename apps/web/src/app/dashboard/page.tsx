@@ -18,6 +18,7 @@ import { AppsTab } from "@/components/dashboard/AppsTab";
 import { DayCloseTab } from "@/components/dashboard/DayCloseTab";
 import { MonthlyTab } from "@/components/dashboard/MonthlyTab";
 import { FeedbackTab } from "@/components/dashboard/FeedbackTab";
+import { TeamTab } from "@/components/dashboard/TeamTab";
 import { useLive } from "@/lib/live";
 import { PrintersTab } from "@/components/dashboard/PrintersTab";
 import { LiveTab } from "@/components/dashboard/LiveTab";
@@ -38,7 +39,7 @@ interface RoleRow { role: TenantRole; permissions: Permission[]; customised: boo
 interface LogRow { id: number; action: string; entity: string | null; actor_name: string | null; actor_role: string | null; created_at: string; meta: object }
 
 const TENANT_ROLE_LIST = [...TENANT_ROLES];
-type Tab = "live" | "reports" | "monthly" | "feedback" | "dayclose" | "menu" | "tables" | "payments" | "printers" | "apps" | "outlets" | "staff" | "roles" | "activity";
+type Tab = "live" | "reports" | "monthly" | "feedback" | "dayclose" | "menu" | "tables" | "payments" | "printers" | "apps" | "outlets" | "staff" | "team" | "roles" | "activity";
 
 export default function DashboardPage() {
   return <AppShell roles={TENANT_ROLE_LIST}>{(user) => <Dashboard user={user} />}</AppShell>;
@@ -60,6 +61,7 @@ function Dashboard({ user }: { user: SessionUser }) {
     { id: "apps", label: "Apps", show: (user.role === "owner" || user.role === "manager") && (feature("desktop_app") || feature("waiter_app")) },
     { id: "outlets", label: "Outlets", show: can("outlets.view") },
     { id: "staff", label: "Staff", show: can("users.view") },
+    { id: "team", label: "Team", show: can("staff.manage") && feature("staff") },
     { id: "roles", label: "Roles & permissions", show: user.role === "owner" },
     { id: "activity", label: "Activity log", show: can("audit.view") },
   ];
@@ -111,6 +113,7 @@ function Dashboard({ user }: { user: SessionUser }) {
       {tab === "payments" && <PaymentsTab />}
       {tab === "outlets" && <OutletsTab canManage={can("outlets.manage")} kitchenAllowed={feature("kitchen_display")} />}
       {tab === "staff" && <StaffTab user={user} />}
+      {tab === "team" && <TeamTab user={user} />}
       {tab === "roles" && <RolesTab />}
       {tab === "activity" && <ActivityTab />}
     </div>

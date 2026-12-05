@@ -11,6 +11,7 @@ import { REQUEST_LABEL } from "@/lib/types";
 import { DayClosePanel } from "./DayClosePanel";
 import { OrderWorkspace, type Target } from "./OrderWorkspace";
 import { PrintProblems } from "./PrintProblems";
+import { StaffClock } from "./StaffClock";
 import { Badge, Button, ErrorNote, Select } from "./ui";
 
 /**
@@ -26,6 +27,8 @@ export function ServiceScreen({ user, mode }: { user: SessionUser; mode: "pos" |
   const [refreshKey, setRefreshKey] = useState(0);
   const [error, setError] = useState<string | null>(null);
   const [showDay, setShowDay] = useState(false);
+  const [showClock, setShowClock] = useState(false);
+  const canClock = (user.permissions as string[]).includes("staff.clock") && !!user.entitlements?.features.staff;
   const canDayClose = (user.permissions as string[]).some((p) => p === "day.close" || p === "cash.manage");
   const [staleDay, setStaleDay] = useState<{ day: string; days: number } | null>(null);
   // Thermal printers: the counter watches for prints that failed or that no computer picked up.
@@ -78,6 +81,7 @@ export function ServiceScreen({ user, mode }: { user: SessionUser; mode: "pos" |
 
   if (!outletId) return <ErrorNote message={outletError ?? "You are not assigned to an outlet yet."} />;
 
+  if (showClock && outletId) return <StaffClock outletId={outletId} onBack={() => setShowClock(false)} />;
   if (showDay) return <DayClosePanel user={user} outletId={outletId} onBack={() => { setShowDay(false); loadFloor(); }} />;
 
   if (target) {
@@ -120,6 +124,7 @@ export function ServiceScreen({ user, mode }: { user: SessionUser; mode: "pos" |
           <div className="flex gap-2">
             <Button variant="secondary" onClick={() => setTarget({ kind: "new", type: "takeaway" })}>+ Takeaway</Button>
             <Button variant="secondary" onClick={() => setTarget({ kind: "new", type: "delivery" })}>+ Delivery</Button>
+            {canClock && <Button variant="secondary" onClick={() => setShowClock(true)}>Staff clock</Button>}
             {canDayClose && <Button variant="secondary" onClick={() => setShowDay(true)}>Day close</Button>}
           </div>
         )}

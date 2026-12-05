@@ -9,6 +9,7 @@ import { HttpError, badRequest, notFound, conflict } from "../lib/http.ts";
 import { billOrder, insertLines, nextCounter, priceLines, recalcOrder, round2, sendToKitchen } from "../lib/orders.ts";
 import { capturePayment, createProviderOrder, hmacHex, loadCreds, safeEqualHex } from "../lib/payments.ts";
 import { publish } from "../realtime.ts";
+import { countersOffline } from "../lib/offline.ts";
 import { loadBranding, loadEntitlements } from "../lib/entitlements.ts";
 import { loadMenu } from "./menu.ts";
 import { lineSchema } from "./orders.ts";
@@ -95,13 +96,23 @@ publicRouter.get("/t/:token", async (req, res) => {
         )).rows[0] ?? null
       : null;
     delete info.feedback_enabled;
-    return { info, feedback, menu: menu.filter((c) => c.items.length && c.open_now), order, openRequests: requests, onlinePay, branding, guestOrdering: t.ent.features.guest_ordering };
+    // The counter is offline: nobody would see or print a guest's order, so ordering and paying from the phone pause.
+    const paused = await countersOffline(tx, t.outletId);
+    return { info, feedback, paused, menu: menu.filter((c) => c.items.length && c.open_now), order, openRequests: requests, onlinePay, branding, guestOrdering: t.ent.features.guest_ordering };
   });
   res.json(data);
 });
 
+/** Guest orders and online payments wait while the outlet's counter is offline. */
+async function assertCountersOnline(t: { db: { tenantId: string; isSuperAdmin: boolean }; outletId: string }) {
+  if (await withContext(t.db, (tx) => countersOffline(tx, t.outletId))) {
+    throw new HttpError(409, "The restaurant's counter is offline for a moment, so ordering and paying from your phone are paused. Your waiter can take your order.", "counters_offline");
+  }
+}
+
 publicRouter.post("/t/:token/orders", writeLimiter, async (req, res) => {
   const t = await resolveTable(req);
+  await assertCountersOnline(t);
   // Waiter-only restaurants: guests can see the menu but every order goes through staff.
   if (!t.ent.features.guest_ordering) throw new HttpError(403, "Ordering from your phone is off here. Please tell your waiter what you would like.", "guest_ordering_off");
   const input = z.object({
@@ -141,6 +152,7 @@ publicRouter.post("/t/:token/orders", writeLimiter, async (req, res) => {
  * Returns what Razorpay Checkout needs; the amount is decided here, never by the browser.
  */
 publicRouter.post("/t/:token/pay", writeLimiter, async (req, res) => {
+  await assertCountersOnline(await resolveTable(req));
   const t = await resolveTable(req);
   const { tip } = z.object({ tip: z.number().min(0).max(100_000).default(0) }).parse(req.body);
   const result = await withContext(t.db, async (tx) => {

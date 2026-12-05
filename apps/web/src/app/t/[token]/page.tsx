@@ -18,6 +18,8 @@ interface GuestData {
   order: null | { id: string; order_no: number; status: string; subtotal: string; discount: string; service_charge: string; tax_total: string; round_off: string; total: string; paid_total: string; items: GuestOrderItem[] };
   openRequests: string[];
   onlinePay: boolean;
+  /** The restaurant's counter is offline: ordering and paying from the phone wait. */
+  paused?: boolean;
   /** The table's order was just paid: the guests can rate their visit. */
   feedback: { token: string; order_no: number } | null;
   /** false = view-only menu: waiters take every order. */
@@ -174,6 +176,12 @@ export default function GuestMenuPage() {
         </div>
       </header>
 
+      {data.paused && (
+        <div className="mx-4 mt-3 rounded-xl bg-amber-50 px-4 py-3 text-sm text-amber-900 ring-1 ring-amber-200" role="status">
+          The restaurant's counter is offline for a moment, so ordering and paying from your phone are paused. Your waiter can take your order.
+        </div>
+      )}
+
       {data.feedback && !order && (
         <a href={`/f/${data.feedback.token}?from=qr`} className="mx-4 mt-3 flex items-center justify-between gap-3 rounded-xl bg-amber-50 px-4 py-3 text-sm text-amber-900 ring-1 ring-amber-200">
           <span><b>How was everything?</b> Rate your visit in a few taps.</span>
@@ -302,7 +310,7 @@ export default function GuestMenuPage() {
                   </div>
                 )}
               </div>
-              {data.onlinePay && Number(order.total) > Number(order.paid_total) && (
+              {data.onlinePay && !data.paused && Number(order.total) > Number(order.paid_total) && (
                 <Button className="w-full bg-green-700 py-3 hover:bg-green-800" disabled={busy} onClick={() => setPaying(true)}>
                   {busy ? "Opening payment…" : `Pay online · ${formatINR(Number(order.total) - Number(order.paid_total))}`}
                 </Button>
@@ -347,7 +355,7 @@ export default function GuestMenuPage() {
           <p className="mt-2 text-xs text-stone-500">
             Your order goes straight to the kitchen. You can follow it under “Your order”.
           </p>
-          <Button className="mt-4 w-full bg-green-700 py-3 hover:bg-green-800" disabled={busy} onClick={placeOrder}>Place order · {formatINR(cartTotal)}</Button>
+          <Button className="mt-4 w-full bg-green-700 py-3 hover:bg-green-800" disabled={busy || !!data.paused} onClick={placeOrder}>{data.paused ? "Ordering paused: ask your waiter" : `Place order · ${formatINR(cartTotal)}`}</Button>
         </Sheet>
       )}
 

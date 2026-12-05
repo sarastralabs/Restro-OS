@@ -162,7 +162,13 @@ export function OrderWorkspace({
                 {order.waiter_name && order.type === "dine_in" ? ` · ${order.waiter_name}` : ""}
                 {order.customer_name ? ` · ${order.customer_name}` : ""}
                 {order.source === "qr" ? " · QR order" : ""}
+                {order.offline_ref ? ` · taken offline (${order.offline_ref})` : ""}
               </p>
+            )}
+            {order?.offline_issues && order.offline_issues.length > 0 && (
+              <ul className="mt-1 space-y-0.5 rounded-lg bg-amber-50 px-2 py-1 text-xs text-amber-900 ring-1 ring-amber-200" aria-label="Noted when this offline order was uploaded">
+                {order.offline_issues.map((i) => <li key={i}>{i}</li>)}
+              </ul>
             )}
           </div>
           <div className="flex items-center gap-2">

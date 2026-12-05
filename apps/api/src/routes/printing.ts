@@ -256,7 +256,7 @@ declare global {
 
 const agentLimit = rateLimit({ windowMs: 60 * 1000, limit: 120, standardHeaders: "draft-8", legacyHeaders: false });
 
-async function requireDevice(req: Request, _res: Response, next: NextFunction) {
+export async function requireDevice(req: Request, _res: Response, next: NextFunction) {
   const token = req.header("x-device-token");
   if (!token || token.length < 20 || token.length > 200) throw unauthorized("This computer is not set up for Restro OS");
   req.device = await withoutContext((tx) => deviceFromToken(tx, token));

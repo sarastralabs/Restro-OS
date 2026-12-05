@@ -1,5 +1,5 @@
 // Order engine shared by POS, waiter and guest QR flows: pricing, GST, KOTs, numbering.
-import { priceForChannel, type OrderLineInput, type OrderType } from "@ros/shared";
+import { computeTotals, priceForChannel, type OrderLineInput, type OrderType } from "@ros/shared";
 import type { Tx } from "../db.ts";
 import { ensureOpenDay } from "./dayclose.ts";
 import { badRequest, conflict, notFound } from "./http.ts";
@@ -199,23 +199,11 @@ export async function recalcOrder(tx: Tx, orderId: string) {
     "select qty, unit_price, tax_rate, addons from order_items where order_id = $1 and status not in ('void', 'pending')",
     [orderId],
   )).rows;
-  const pct = Number(order.discount_pct) / 100;
-  let subtotal = 0;
-  let tax = 0;
-  for (const l of lines) {
-    const addonTotal = (l.addons as { price: number }[]).reduce((s, a) => s + Number(a.price), 0);
-    const gross = l.qty * (Number(l.unit_price) + addonTotal);
-    subtotal += gross;
-    tax += round2(gross * (1 - pct) * Number(l.tax_rate) / 100);
-  }
-  subtotal = round2(subtotal);
-  const discount = round2(subtotal * pct);
-  const serviceCharge = order.type === "dine_in" ? round2((subtotal - discount) * Number(order.service_charge_pct) / 100) : 0;
-  const raw = round2(subtotal - discount + serviceCharge + tax);
-  const total = Math.round(raw);
+  const t = computeTotals(lines.map((l) => ({ qty: l.qty, unitPrice: l.unit_price, taxRate: l.tax_rate, addons: l.addons })),
+    Number(order.discount_pct), order.type, Number(order.service_charge_pct));
   await tx.query(
     `update orders set subtotal = $2, discount = $3, service_charge = $4, tax_total = $5, round_off = $6, total = $7 where id = $1`,
-    [orderId, subtotal, discount, serviceCharge, round2(tax), round2(total - raw), total],
+    [orderId, t.subtotal, t.discount, t.serviceCharge, t.tax, t.roundOff, t.total],
   );
 }
 

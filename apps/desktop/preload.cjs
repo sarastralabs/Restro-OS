@@ -5,6 +5,25 @@
 // - activate: used by the local setup page to register the computer with a setup code.
 const { contextBridge, ipcRenderer } = require("electron");
 
+// The offline counter page (a file inside the app) uses these; the main process refuses them from any other page.
+const call = (channel, ...args) => ipcRenderer.invoke(channel, ...args).then((r) => {
+  if (!r.ok) throw new Error(r.error);
+  return r.value;
+});
+contextBridge.exposeInMainWorld("restroOffline", {
+  state: () => call("offline:state"),
+  create: (input) => call("offline:create", input),
+  add: (clientId, line) => call("offline:add", clientId, line),
+  qty: (clientId, lineId, qty) => call("offline:qty", clientId, lineId, qty),
+  send: (clientId) => call("offline:send", clientId),
+  bill: (clientId) => call("offline:bill", clientId),
+  reprintBill: (clientId) => call("offline:reprint-bill", clientId),
+  pay: (clientId, payment) => call("offline:pay", clientId, payment),
+  cancel: (clientId, reason) => call("offline:cancel", clientId, reason),
+  returnOnline: () => call("offline:return"),
+  onStatus: (cb) => ipcRenderer.on("offline:status", (_e, s) => cb(s)),
+});
+
 contextBridge.exposeInMainWorld("restroDesktop", {
   isDesktop: true,
   version: (process.env && process.env.RESTRO_DESKTOP_VERSION) || "",

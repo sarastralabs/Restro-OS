@@ -300,6 +300,27 @@ Dashboard → **Monthly** (owner or manager, `reports.view`, plan feature **Repo
 
 Code: migration `019`, `apps/api/src/lib/analytics.ts`, `reportPdf.ts`, `monthlyReports.ts`, `mailer.ts`, `apps/api/src/routes/analytics.ts`, `apps/web/src/components/dashboard/MonthlyTab.tsx`, `apps/web/src/components/charts.tsx`. Test: `apps/api/test/analytics.test.ts` (figures checked against hand-computed numbers).
 
+## Offline mode (desktop counter)
+
+When the internet drops, the desktop app switches to a built-in **offline counter**, with a red **OFFLINE** banner. The counter keeps taking orders, printing and taking payments; everything uploads when the connection is back.
+
+- **What works offline:** takeaway, delivery and table orders, with sizes, add-ons and notes. **Send to kitchen** prints a KOT per station; **Print bill** prints the GST bill; payments are cash (with change), card or UPI. Orders can be cancelled before payment, and a bill or receipt can be printed again. Combos, discounts and voiding dishes already sent to the kitchen need the internet.
+- **How it stays ready:** while online, the app keeps a copy of the outlet's menu (this outlet's prices, stock and serving hours), tables, its own printers and the open business day. The copy is refreshed on start and every 5 minutes, and saved encrypted with the OS keychain. Offline orders are saved the same way, written atomically.
+- **When it switches:** two missed checks in a row (5 seconds apart), or the page failing to load. A computer that has never been online shows "can't connect" instead.
+- **Numbers that never clash:** each computer has its own offline series at its outlet (D1, D2…). Orders are `#D1-12` and KOTs `D1-K7`, and invoices are numbered per business day in that series, e.g. `BLR-IND/261205/D1-0003`. They're unique against the server and against other computers, and each series runs in order. A computer that's set up again gets a new series starting at 0001. A reinstalled computer carries on past the highest numbers the server has seen from it.
+- **When the connection returns:**
+  - Paid and cancelled orders upload by themselves.
+  - Running orders upload when the cashier taps **Return to Restro OS**, so an order being typed is never locked. They then carry on in the normal counter.
+  - The upload keeps the printed bill as the guest paid it: invoice number, totals and payments; change isn't counted as money in. Nothing prints again.
+  - The same order sent twice is recognised by its own id and not created twice. A reused number for a different order is refused and stays on the computer with the reason.
+  - **Noted on the order** (shown in the counter's order panel): a price that differs from the menu now, totals that don't add up, a closed business day. If the table had another running order meanwhile, the offline order is saved without the table, named after it ("Table T1 (offline)"), for the counter to move or settle.
+- **While a counter is offline** (the outlet's computers were working in the last 12 hours and none has answered for 90 seconds), the guest QR page pauses ordering and online payment, with a banner, because nobody would see or print those orders. Waiters keep taking orders on the phone app.
+- **Day close** won't close while a computer has offline orders not uploaded: their money isn't in the totals. The Day close panel names the computer.
+- **Same results online and offline:** the desktop runs its own copy of the pricing, the serving-hours check and the KOT/bill layouts (`apps/desktop/offline/`). The API tests check them against the server's: totals on 2,000 random orders, serving hours against the database's own check, and tickets byte for byte.
+- **For tests:** `RESTRO_USER_DATA=<folder>` gives an app instance its own data folder.
+
+Code: migration `022`, `apps/api/src/lib/offline.ts`, `apps/api/src/routes/offline.ts`, `apps/desktop/offline/*.cjs`, `apps/desktop/offline-counter.html/.js`; `computeTotals` in `packages/shared` is the single totals definition. Test: `apps/api/test/offline.test.ts`.
+
 ## Staff management
 
 Rosters, attendance, leave, tip pooling, staff performance and payroll. The plan feature is **Staff management** (on in every plan).
@@ -467,3 +488,4 @@ Default permissions are in `packages/shared/src/index.ts`. Owners can override t
 | POST | `/staff/clock/identify`, `/staff/clock`, `/staff/clock/leave`, `/staff/clock/leave/:id/cancel` | `staff.clock` (the counter), with the person's PIN |
 | GET, PUT, POST, PATCH, DELETE | `/staff/people`, `/staff/roster…`, `/staff/attendance…`, `/staff/leave…`, `/staff/tips…`, `/staff/performance`, `/staff/payroll` | `staff.manage` (owner, manager) |
 | GET, PUT | `/staff/settings` | Read: `staff.manage`; change: owner |
+| GET, POST | `/offline/snapshot`, `/offline/sync`, `/offline/status` | Desktop computer (`x-device-token`) |

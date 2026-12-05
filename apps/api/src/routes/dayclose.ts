@@ -30,6 +30,14 @@ const DAY_COLS = "id, tenant_id, outlet_id, day::text as day, status, opening_fl
 
 const outletQuery = z.object({ outletId: z.string().uuid() });
 
+/** Counter computers at the outlet with offline orders still to upload. */
+async function offlineWaiting(tx: Tx, outletId: string) {
+  return (await tx.query<{ label: string | null; pending: number; offline_synced_at: string | null }>(
+    "select label, offline_pending as pending, offline_synced_at from desktop_devices where outlet_id = $1 and revoked_at is null and offline_pending > 0",
+    [outletId],
+  )).rows;
+}
+
 /** The outlet's allowed cash difference. */
 async function toleranceOf(tx: Tx, outletId: string): Promise<number> {
   return Number((await tx.query("select cash_tolerance from outlets where id = $1", [outletId])).rows[0]?.cash_tolerance ?? 0);
@@ -92,10 +100,11 @@ dayRouter.get("/current", requireAny("cash.manage", "day.close"), async (req, re
     const staleDays = await staleDaysOf(tx, outletId);
     const blocking = await listBlockingOrders(tx, outletId);
     // Counting is blind: people who cannot see reports never receive what the drawer should hold.
+    const offlinePending = await offlineWaiting(tx, outletId);
     if (!can(auth, "reports.view")) {
-      return { outlet, day, ...view, shiftExpected: null, totals: { ...view.totals, cashExpected: null, byMethod: { ...view.totals.byMethod, cash: null } }, blocking, staleDays };
+      return { outlet, day, ...view, shiftExpected: null, totals: { ...view.totals, cashExpected: null, byMethod: { ...view.totals.byMethod, cash: null } }, blocking, staleDays, offlinePending };
     }
-    return { outlet, day, ...view, blocking, staleDays };
+    return { outlet, day, ...view, blocking, staleDays, offlinePending };
   });
   res.json(data);
 });
@@ -199,6 +208,11 @@ dayRouter.post("/close", requireAny("day.close"), async (req, res) => {
     await tx.query("select 1 from business_days where id = $1 for update", [open.id]);
     const blocking = await listBlockingOrders(tx, input.outletId);
     if (blocking.length) return { refused: false, blocking, day: null, totals: null };
+    // Orders taken offline and not uploaded yet: their money isn't in the totals.
+    const waiting = await offlineWaiting(tx, input.outletId);
+    if (waiting.length) {
+      throw new HttpError(409, `${waiting.map((w) => `${w.label ?? "A counter computer"} has ${w.pending} offline order${w.pending === 1 ? "" : "s"}`).join("; ")} not uploaded yet. Connect ${waiting.length === 1 ? "it" : "them"} to the internet first.`, "offline_pending");
+    }
 
     const totals = await computeDayTotals(tx, open.id);
     const difference = round2(input.counted.cash - totals.cashExpected);

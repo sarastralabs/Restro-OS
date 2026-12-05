@@ -17,6 +17,8 @@ interface Current {
   outlet: { id: string; name: string; code: string };
   day: { id: string; day: string; opened_at: string } | null;
   shift?: Shift | null; shifts?: Shift[]; entries?: Entry[]; totals?: Totals; blocking?: Blocking[]; staleDays?: number;
+  /** Counter computers with orders taken offline and not uploaded yet: the day can't close until they are. */
+  offlinePending?: { label: string | null; pending: number; offline_synced_at: string | null }[];
 }
 interface Closed { day: { day: string; cash_expected: string; cash_counted: string; cash_difference: string; cash_tolerance: string | null }; totals: Totals }
 interface HandoverResult { ended: { expected_cash: string; counted_cash: string; difference: string; handed_over_to: string } }
@@ -95,6 +97,13 @@ export function DayClosePanel({ user, outletId, onBack }: { user: SessionUser; o
     <div className="space-y-5">
       {header}
       <ErrorNote message={error} />
+
+      {data.offlinePending && data.offlinePending.length > 0 && (
+        <p className="rounded-lg bg-red-50 px-3 py-2 text-sm text-red-900 ring-1 ring-red-200" role="alert">
+          {data.offlinePending.map((c) => `${c.label ?? "A counter computer"} has ${c.pending} offline order${c.pending === 1 ? "" : "s"} not uploaded yet`).join("; ")}.
+          {" "}Connect {data.offlinePending.length === 1 ? "it" : "them"} to the internet: their money isn't in today's totals, so the day can't close until then.
+        </p>
+      )}
 
       {day && staleDays > 0 && (
         <p className="rounded-lg bg-amber-50 px-3 py-2 text-sm text-amber-900 ring-1 ring-amber-200" role="alert">

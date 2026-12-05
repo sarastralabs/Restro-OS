@@ -212,6 +212,34 @@ export interface OrderLineInput {
 
 export interface ComboChoice { groupId: string; itemIds: string[] }
 
+const round2 = (n: number) => Math.round((n + Number.EPSILON) * 100) / 100;
+
+export interface TotalsLine { qty: number; unitPrice: number | string; taxRate: number | string; addons?: { price: number | string }[] }
+export interface OrderTotals { subtotal: number; discount: number; serviceCharge: number; tax: number; roundOff: number; total: number }
+
+/**
+ * An order's totals. Prices exclude GST; the discount applies before tax; tax is per line at the dish's rate; the
+ * service charge is for dine-in only and not taxed; the total rounds to the rupee.
+ * The single definition: the API bills with it, and the desktop's offline counter is tested against it.
+ */
+export function computeTotals(lines: TotalsLine[], discountPct: number, type: OrderType, serviceChargePct: number): OrderTotals {
+  const pct = Number(discountPct) / 100;
+  let subtotal = 0;
+  let tax = 0;
+  for (const l of lines) {
+    const addonTotal = (l.addons ?? []).reduce((s, a) => s + Number(a.price), 0);
+    const gross = l.qty * (Number(l.unitPrice) + addonTotal);
+    subtotal += gross;
+    tax += round2(gross * (1 - pct) * Number(l.taxRate) / 100);
+  }
+  subtotal = round2(subtotal);
+  const discount = round2(subtotal * pct);
+  const serviceCharge = type === "dine_in" ? round2((subtotal - discount) * Number(serviceChargePct) / 100) : 0;
+  const raw = round2(subtotal - discount + serviceCharge + tax);
+  const total = Math.round(raw);
+  return { subtotal, discount, serviceCharge, tax: round2(tax), roundOff: round2(total - raw), total };
+}
+
 /** Realtime event pushed to staff screens (rooms per outlet) and guests (rooms per table). */
 export interface LiveEvent {
   kind: "order" | "kot" | "item" | "request" | "menu" | "table" | "print" | "feedback";

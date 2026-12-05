@@ -39,6 +39,7 @@ export const PERMISSIONS = [
   "cash.manage",
   "day.close",
   "day.reopen",
+  "printers.manage",
 ] as const;
 export type Permission = (typeof PERMISSIONS)[number];
 
@@ -63,6 +64,7 @@ export const ROLE_DEFAULT_PERMISSIONS: Record<Role, readonly Permission[]> = {
     "audit.view",
     "cash.manage",
     "day.close",
+    "printers.manage",
   ],
   cashier: ["outlets.view", "menu.view", "orders.take", "billing.collect", "kds.view", "cash.manage", "day.close"],
   waiter: ["outlets.view", "menu.view", "orders.take"],
@@ -204,7 +206,7 @@ export interface ComboChoice { groupId: string; itemIds: string[] }
 
 /** Realtime event pushed to staff screens (rooms per outlet) and guests (rooms per table). */
 export interface LiveEvent {
-  kind: "order" | "kot" | "item" | "request" | "menu" | "table";
+  kind: "order" | "kot" | "item" | "request" | "menu" | "table" | "print";
   outletId: string;
   orderId?: string;
   tableId?: string;

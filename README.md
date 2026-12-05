@@ -48,7 +48,7 @@ Each restaurant connects **its own** Razorpay account under Dashboard → Paymen
 
 - Staff can't yet show a payment QR from the counter. Counter UPI and card payments are still recorded by hand.
 - Online refunds go through the Razorpay dashboard; they aren't built in yet.
-- Bills and QR codes print through the browser. Direct ESC/POS thermal-printer printing is still to come.
+- QR codes, the day-end report, and bills at outlets with no bill printer print through the browser. KOTs and bills print directly on thermal printers once they're set up (see [Thermal printing](#thermal-printing)).
 - The waiter and POS screens are responsive web pages; the native Expo app is still to come.
 - No GST is charged on the service charge yet.
 
@@ -271,6 +271,37 @@ Permissions: `cash.manage` (shifts, cash entries, handover), `day.close`, `day.r
 
 Code: migrations `016`, `017`, `apps/api/src/lib/dayclose.ts`, `apps/api/src/routes/dayclose.ts`. Test: `apps/api/test/dayclose.test.ts`.
 
+## Thermal printing
+
+KOTs and bills print directly on ESC/POS thermal printers (58 mm or 80 mm) through the **desktop app** at the outlet.
+
+- **Setup** (Dashboard → **Printers**, owner or manager, `printers.manage`). For each printer, choose:
+  - **How it's connected:**
+    - **Network** (LAN or Wi-Fi): its IP address and port (usually 9100). Any Restro OS computer at the outlet prints to it, unless it's tied to one computer.
+    - **USB or Bluetooth:** a printer installed on one computer, with its driver. That computer reports its installed printers, so the dashboard offers them in a list. The list refreshes every 2 minutes.
+  - **What it prints:** KOTs for one or more kitchen stations (kitchen, tandoor, bar…), and/or bills.
+  - Paper width, copies (1–3), and on/off.
+- **Test print:** from the dashboard, or by the counter (`billing.collect`).
+- **What prints, and when:**
+  - **KOT:** when an order or more items go to the kitchen, from any source (counter, waiter app, guest QR). Each station's KOT goes to that station's printers. A station with no printer prints nothing; the kitchen screen still shows it.
+  - **VOID slip:** when a dish the kitchen already has is voided, or the order is cancelled. It goes to that station's printers.
+  - **Bill:** when the counter bills an order. A bill printed again after a reopen is marked **DUPLICATE**.
+  - **Reprints:** **KOT n · Reprint** on any dish in the order panel (marked **REPRINT**), and **Print on bill printer** on the bill or receipt (marked **DUPLICATE**). The browser's print is still offered.
+- **How it works:** every print is a job in the database (`print_jobs`). The API builds the ESC/POS bytes when the job is created, so a ticket prints as it was at that moment. The desktop app's print agent (`apps/desktop/printing.cjs`):
+  - asks for its jobs every 2 seconds, signed in with the computer's device token, so it prints even when nobody is signed in;
+  - sends network jobs over raw TCP;
+  - sends USB/Bluetooth jobs through the OS spooler: Windows via `winspool` (a PowerShell script, no native modules), macOS/Linux via `lp -o raw`.
+- **Reliability:**
+  - Two computers never print the same job (`for update skip locked`).
+  - A job whose computer stops answering for a minute is handed out again, up to 3 tries.
+  - A failed send is retried once after 2 seconds, then reported.
+  - Jobs waiting more than 30 minutes are not printed late; they're marked failed, for staff to reprint.
+- **At the counter:** prints that failed, or that no computer has picked up after 20 seconds, show in a red box with the reason, **Retry** and **Dismiss**. The Printers tab shows recent prints and whether each computer's agent is running.
+- **Text:** thermal printers only print their built-in characters, so tickets are plain ASCII: `₹` prints as `Rs.`, accents are dropped, and other scripts (e.g. Hindi dish names) print as `?`.
+- **Not checked by the API:** with a USB/Bluetooth printer, Windows accepts the job into its print queue even if the printer is off. The ticket prints when the printer comes back, and errors show in the Windows queue, not in Restro OS. Network printers report errors straight away.
+
+Code: migration `018`, `apps/api/src/lib/escpos.ts`, `apps/api/src/lib/printing.ts`, `apps/api/src/routes/printing.ts`, `apps/desktop/printing.cjs`. Test: `apps/api/test/printing.test.ts` (includes the desktop agent printing to a fake network printer).
+
 ## Waiter-only ordering
 
 The **Guests order from QR** switch (per plan, or per restaurant in the Super Admin console) controls whether guests can order from the table QR. Turned off:
@@ -332,3 +363,8 @@ Default permissions are in `packages/shared/src/index.ts`. Owners can override t
 | POST | `/day/close` | `day.close` |
 | POST | `/day/:id/reopen` | `day.reopen` (owner) |
 | GET, PUT | `/day/settings` | Read: day-close users; change: owner (`settings.manage`) |
+| GET, POST, PUT, DELETE | `/printers`, `/printers/:id` | `printers.manage` (owner, manager) |
+| POST | `/printers/:id/test` | `printers.manage` or `billing.collect` |
+| GET | `/print/status` (counter alerts), `/print/jobs` (log) | Staff / `printers.manage` |
+| POST | `/print/kots/:id`, `/print/orders/:id/bill` (reprints), `/print/jobs/:id/retry` or `/dismiss` | Staff |
+| POST | `/print/agent/hello`, `/print/agent/claim`, `/print/agent/jobs/:id/result` | Desktop print agent (`x-device-token`) |

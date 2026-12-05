@@ -5,10 +5,12 @@ import { formatINR, type SessionUser } from "@ros/shared";
 import { api } from "@/lib/api";
 import { beep, useLive } from "@/lib/live";
 import { useOutlet } from "@/lib/outlet";
+import { usePrintStatus } from "@/lib/printing";
 import type { Floor, FloorTable, MenuCategory } from "@/lib/types";
 import { REQUEST_LABEL } from "@/lib/types";
 import { DayClosePanel } from "./DayClosePanel";
 import { OrderWorkspace, type Target } from "./OrderWorkspace";
+import { PrintProblems } from "./PrintProblems";
 import { Badge, Button, ErrorNote, Select } from "./ui";
 
 /**
@@ -26,6 +28,8 @@ export function ServiceScreen({ user, mode }: { user: SessionUser; mode: "pos" |
   const [showDay, setShowDay] = useState(false);
   const canDayClose = (user.permissions as string[]).some((p) => p === "day.close" || p === "cash.manage");
   const [staleDay, setStaleDay] = useState<{ day: string; days: number } | null>(null);
+  // Thermal printers: the counter watches for prints that failed or that no computer picked up.
+  const { status: printStatus, reload: reloadPrint } = usePrintStatus(outletId, { watch: mode === "pos" });
   const lastRequests = useRef<number>(0);
 
   const loadFloor = useCallback(async () => {
@@ -84,6 +88,7 @@ export function ServiceScreen({ user, mode }: { user: SessionUser; mode: "pos" |
         target={target}
         menu={menu}
         kitchenScreen={!!floor?.outlet.kitchen_screen}
+        printing={printStatus ? { billPrinter: printStatus.billPrinter, printers: printStatus.printers } : undefined}
         mode={mode}
         refreshKey={refreshKey}
         onClose={() => { setTarget(null); loadFloor(); }}
@@ -121,6 +126,8 @@ export function ServiceScreen({ user, mode }: { user: SessionUser; mode: "pos" |
       </div>
 
       <ErrorNote message={error} />
+
+      {mode === "pos" && printStatus && <PrintProblems problems={printStatus.problems} onChange={reloadPrint} />}
 
       {staleDay && (
         <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl bg-amber-50 px-4 py-3 text-sm text-amber-900 ring-1 ring-amber-200" role="alert">

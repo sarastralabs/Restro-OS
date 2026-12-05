@@ -10,6 +10,7 @@ const { app, BrowserWindow, Menu, shell, session, ipcMain, nativeImage, net, saf
 const path = require("node:path");
 const fs = require("node:fs");
 const os = require("node:os");
+const { startPrintAgent } = require("./printing.cjs");
 
 const smoke = process.argv.includes("--smoke");
 process.env.RESTRO_DESKTOP_VERSION = app.getVersion();
@@ -308,6 +309,19 @@ app.whenReady().then(async () => {
   await refreshDevice();
 
   createWindow();
+
+  // Thermal printing: this computer prints the jobs for its printers, whether or not anyone is signed in.
+  if (!smoke) {
+    const workDir = path.join(app.getPath("userData"), "print");
+    fs.mkdirSync(workDir, { recursive: true });
+    startPrintAgent({
+      apiUrl: API.toString(),
+      getDeviceToken: () => loadDevice()?.deviceToken ?? null,
+      listSystemPrinters: async () => (win && !win.isDestroyed() ? (await win.webContents.getPrintersAsync()).map((p) => p.name) : []),
+      sendOpts: { workDir },
+    });
+  }
+
   app.on("second-instance", () => {
     if (win.isMinimized()) win.restore();
     win.focus();

@@ -21,6 +21,7 @@
     "files": [
       "main.cjs",
       "preload.cjs",
+      "printing.cjs",
       "offline.html",
       "setup.html",
       "config.json",

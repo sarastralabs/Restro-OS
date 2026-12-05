@@ -16,6 +16,7 @@ import { MenuTab } from "@/components/dashboard/MenuTab";
 import { PaymentsTab } from "@/components/dashboard/PaymentsTab";
 import { AppsTab } from "@/components/dashboard/AppsTab";
 import { DayCloseTab } from "@/components/dashboard/DayCloseTab";
+import { PrintersTab } from "@/components/dashboard/PrintersTab";
 import { LiveTab } from "@/components/dashboard/LiveTab";
 import { ReportsTab } from "@/components/dashboard/ReportsTab";
 import { TablesTab } from "@/components/dashboard/TablesTab";
@@ -34,7 +35,7 @@ interface RoleRow { role: TenantRole; permissions: Permission[]; customised: boo
 interface LogRow { id: number; action: string; entity: string | null; actor_name: string | null; actor_role: string | null; created_at: string; meta: object }
 
 const TENANT_ROLE_LIST = [...TENANT_ROLES];
-type Tab = "live" | "reports" | "dayclose" | "menu" | "tables" | "payments" | "apps" | "outlets" | "staff" | "roles" | "activity";
+type Tab = "live" | "reports" | "dayclose" | "menu" | "tables" | "payments" | "printers" | "apps" | "outlets" | "staff" | "roles" | "activity";
 
 export default function DashboardPage() {
   return <AppShell roles={TENANT_ROLE_LIST}>{(user) => <Dashboard user={user} />}</AppShell>;
@@ -50,6 +51,7 @@ function Dashboard({ user }: { user: SessionUser }) {
     { id: "menu", label: "Menu", show: can("menu.view") },
     { id: "tables", label: feature("qr_ordering") ? "Tables & QR" : "Tables", show: can("tables.manage") },
     { id: "payments", label: "Payments", show: can("settings.manage") && feature("online_payments") },
+    { id: "printers", label: "Printers", show: can("printers.manage") && feature("desktop_app") },
     { id: "apps", label: "Apps", show: (user.role === "owner" || user.role === "manager") && (feature("desktop_app") || feature("waiter_app")) },
     { id: "outlets", label: "Outlets", show: can("outlets.view") },
     { id: "staff", label: "Staff", show: can("users.view") },
@@ -85,6 +87,7 @@ function Dashboard({ user }: { user: SessionUser }) {
       {tab === "dayclose" && <DayCloseTab user={user} />}
       {tab === "menu" && <MenuTab canManage={can("menu.manage")} />}
       {tab === "tables" && <TablesTab canManageOutlet={can("outlets.manage")} qrEnabled={feature("qr_ordering")} />}
+      {tab === "printers" && <PrintersTab />}
       {tab === "apps" && <AppsTab user={user} />}
       {tab === "payments" && <PaymentsTab />}
       {tab === "outlets" && <OutletsTab canManage={can("outlets.manage")} kitchenAllowed={feature("kitchen_display")} />}

@@ -21,8 +21,10 @@ const STATUS_LABEL = { pending: "In kitchen", new: "In kitchen", preparing: "Coo
  * At the counter: takeaway / delivery orders in full; for a table, its bill only (discount, print, payment).
  */
 export function OrderWorkspace({
-  user, outletId, target, menu, kitchenScreen = false, mode = "waiter", refreshKey, onClose, onOpened,
+  user, outletId, target, menu, kitchenScreen = false, printing, mode = "waiter", refreshKey, onClose, onOpened,
 }: {
+  /** Thermal printers at the outlet: KOTs can be reprinted, and bills print on the bill printer. */
+  printing?: { billPrinter: boolean; printers: number };
   /** "pos" = the counter, "waiter" = the floor. */
   mode?: "pos" | "waiter";
   user: SessionUser;
@@ -44,6 +46,19 @@ export function OrderWorkspace({
   const [mobileView, setMobileView] = useState<"menu" | "ticket">("ticket");
   const [choosingUpsell, setChoosingUpsell] = useState<{ item: MenuItem; upsellOf: string } | null>(null);
   const orderId = target.kind === "order" ? target.orderId : null;
+  const [printNote, setPrintNote] = useState<string | null>(null);
+
+  /** Reprints a KOT on its station's printer. */
+  async function reprintKot(kotId: string, kotNo: number) {
+    setError(null);
+    try {
+      await api(`/print/kots/${kotId}`, { method: "POST" });
+      setPrintNote(`KOT ${kotNo} sent to the printer again`);
+      setTimeout(() => setPrintNote(null), 4000);
+    } catch (e) {
+      setError((e as Error).message);
+    }
+  }
 
   useEffect(() => {
     if (!orderId) { setOrder(null); return; }
@@ -196,7 +211,13 @@ export function OrderWorkspace({
                     {i.notes && <div className="text-xs italic text-stone-500">“{i.notes}”</div>}
                     <div className="mt-1 flex items-center gap-1.5">
                       <Badge tone={STATUS_TONE[i.status]}>{STATUS_LABEL[i.status]}</Badge>
-                      {i.kot_no && <span className="text-xs text-stone-400">KOT {i.kot_no}</span>}
+                      {i.kot_no && (printing?.printers && i.kot_id ? (
+                        <button className="text-xs text-stone-500 hover:text-brand-700 hover:underline" title="Print this KOT again" onClick={() => reprintKot(i.kot_id!, i.kot_no!)}>
+                          KOT {i.kot_no} · Reprint
+                        </button>
+                      ) : (
+                        <span className="text-xs text-stone-400">KOT {i.kot_no}</span>
+                      ))}
                       {isOpen && !billOnly && (i.status === "ready" || (!kitchenScreen && (i.status === "new" || i.status === "preparing"))) && (
                         <button className="text-xs font-medium text-brand-700 hover:underline" onClick={() => run(() => api(`/kds/items/${i.id}`, { method: "PATCH", body: { status: "served" } }).then(() => api(`/orders/${order!.id}`)))}>
                           Mark served
@@ -244,6 +265,7 @@ export function OrderWorkspace({
         <footer className="space-y-2 border-t border-stone-100 px-4 py-3">
           {order && Number(order.subtotal) > 0 && <Totals order={order} />}
           <ErrorNote message={error} />
+          {printNote && <p className="rounded-lg bg-green-50 px-3 py-2 text-sm text-green-800 ring-1 ring-green-200">{printNote}</p>}
           {cart.length > 0 ? (
             <Button
               className="w-full py-3"
@@ -312,7 +334,7 @@ export function OrderWorkspace({
       )}
       {sheet === "pay" && order && <PaymentSheet order={order} onClose={() => setSheet(null)} onPaid={(o) => { setOrder(o); setSheet(o.status === "paid" ? "receipt" : null); }} />}
       {sheet === "discount" && order && <DiscountSheet order={order} onClose={() => setSheet(null)} onDone={(o) => { setOrder(o); setSheet(null); }} />}
-      {sheet === "receipt" && order && <ReceiptSheet order={order} onClose={() => setSheet(null)} />}
+      {sheet === "receipt" && order && <ReceiptSheet order={order} thermal={!!printing?.billPrinter && can("billing.collect")} onClose={() => setSheet(null)} />}
       {sheet === "customer" && (
         <Sheet title="Customer (optional)" onClose={() => setSheet(null)}>
           <form
@@ -507,7 +529,19 @@ function DiscountSheet({ order, onClose, onDone }: { order: Order; onClose: () =
 }
 
 /** GST bill layout that prints cleanly on an 80 mm thermal printer through the browser. */
-export function ReceiptSheet({ order, onClose }: { order: Order; onClose: () => void }) {
+export function ReceiptSheet({ order, thermal = false, onClose }: { order: Order; thermal?: boolean; onClose: () => void }) {
+  const [sent, setSent] = useState<string | null>(null);
+  const [printError, setPrintError] = useState<string | null>(null);
+  /** With a bill printer, "Print" sends a duplicate to it; the browser's print stays available. */
+  async function printThermal() {
+    setPrintError(null);
+    try {
+      await api(`/print/orders/${order.id}/bill`, { method: "POST" });
+      setSent("Sent to the bill printer (marked DUPLICATE).");
+    } catch (e) {
+      setPrintError((e as Error).message);
+    }
+  }
   const lines = order.items.filter((i) => i.status !== "void" && i.status !== "pending");
   return (
     <Sheet title={order.status === "paid" ? "Receipt" : "Bill"} onClose={onClose}>
@@ -548,7 +582,16 @@ export function ReceiptSheet({ order, onClose }: { order: Order; onClose: () => 
         )}
         <div className="mt-3 text-center">Thank you! Visit again.</div>
       </div>
-      <Button className="mt-4 w-full" onClick={() => window.print()}>Print</Button>
+      {thermal ? (
+        <div className="mt-4 space-y-2">
+          <Button className="w-full" onClick={printThermal}>Print on bill printer</Button>
+          <Button variant="ghost" className="w-full" onClick={() => window.print()}>Print from this screen instead</Button>
+          {sent && <p className="text-center text-sm text-green-700">{sent}</p>}
+          <ErrorNote message={printError} />
+        </div>
+      ) : (
+        <Button className="mt-4 w-full" onClick={() => window.print()}>Print</Button>
+      )}
     </Sheet>
   );
 }

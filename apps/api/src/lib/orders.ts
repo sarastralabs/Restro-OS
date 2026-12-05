@@ -3,6 +3,7 @@ import { priceForChannel, type OrderLineInput, type OrderType } from "@ros/share
 import type { Tx } from "../db.ts";
 import { ensureOpenDay } from "./dayclose.ts";
 import { badRequest, conflict, notFound } from "./http.ts";
+import { queueKot } from "./printing.ts";
 
 export const round2 = (n: number) => Math.round((n + Number.EPSILON) * 100) / 100;
 
@@ -166,7 +167,7 @@ export async function insertLines(
   }
 }
 
-/** Puts every unsent line (status new, no KOT yet) on one KOT per kitchen station. */
+/** Puts every unsent line (status new, no KOT yet) on one KOT per kitchen station, and prints each on its station's printers. */
 export async function sendToKitchen(tx: Tx, order: { id: string; tenant_id: string; outlet_id: string }, userId: string | null) {
   const { rows } = await tx.query<{ station: string }>(
     "select distinct station from order_items where order_id = $1 and status = 'new' and kot_id is null order by station",
@@ -181,6 +182,7 @@ export async function sendToKitchen(tx: Tx, order: { id: string; tenant_id: stri
     )).rows[0];
     await tx.query("update order_items set kot_id = $1 where order_id = $2 and station = $3 and status = 'new' and kot_id is null",
       [kot.id, order.id, station]);
+    await queueKot(tx, kot.id, userId);
     kots.push(kot);
   }
   return kots;

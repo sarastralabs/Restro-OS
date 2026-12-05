@@ -21,6 +21,7 @@ import { webhooksRouter } from "./routes/webhooks.ts";
 import { downloadsRouter } from "./routes/downloads.ts";
 import { devicesRouter } from "./routes/devices.ts";
 import { dayRouter } from "./routes/dayclose.ts";
+import { printAgentRouter, printersRouter, printRouter } from "./routes/printing.ts";
 
 export function createApp() {
   const app = express();
@@ -56,6 +57,9 @@ export function createApp() {
   app.use("/downloads", downloadsRouter);
   app.use("/devices", devicesRouter);
   app.use("/day", dayRouter);
+  app.use("/printers", printersRouter);
+  app.use("/print/agent", printAgentRouter);
+  app.use("/print", printRouter);
 
   app.use(() => {
     throw notFound("Route not found");

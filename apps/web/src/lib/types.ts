@@ -80,6 +80,7 @@ export interface OrderItem {
   notes: string | null;
   status: ItemStatus;
   kot_no: number | null;
+  kot_id: string | null;
   source: string;
   void_reason: string | null;
   combo?: ComboPart[];

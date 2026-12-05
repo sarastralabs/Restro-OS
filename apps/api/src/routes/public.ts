@@ -2,12 +2,14 @@
 // one table, so a guest can only see the menu and the running order of the table they sit at.
 import { Router, type Request } from "express";
 import rateLimit from "express-rate-limit";
+import { assertOrderDayOpen } from "../lib/dayclose.ts";
 import { z } from "zod";
 import { withContext, withoutContext } from "../db.ts";
 import { HttpError, badRequest, notFound, conflict } from "../lib/http.ts";
 import { billOrder, insertLines, nextCounter, priceLines, recalcOrder, round2, sendToKitchen } from "../lib/orders.ts";
 import { capturePayment, createProviderOrder, hmacHex, loadCreds, safeEqualHex } from "../lib/payments.ts";
 import { publish } from "../realtime.ts";
+import { countersOffline } from "../lib/offline.ts";
 import { loadBranding, loadEntitlements } from "../lib/entitlements.ts";
 import { loadMenu } from "./menu.ts";
 import { lineSchema } from "./orders.ts";
@@ -71,7 +73,7 @@ publicRouter.get("/t/:token", async (req, res) => {
   const t = await resolveTable(req);
   const data = await withContext(t.db, async (tx) => {
     const info = (await tx.query(
-      `select tn.name as restaurant, tn.slug, o.name as outlet, o.address, o.service_charge_pct, o.kitchen_screen, dt.name as table_name
+      `select tn.name as restaurant, tn.slug, o.name as outlet, o.address, o.service_charge_pct, o.kitchen_screen, o.feedback_enabled, dt.name as table_name
          from dining_tables dt join outlets o on o.id = dt.outlet_id join tenants tn on tn.id = dt.tenant_id where dt.id = $1`,
       [t.tableId],
     )).rows[0];
@@ -83,13 +85,34 @@ publicRouter.get("/t/:token", async (req, res) => {
     // Guests only see what is being served right now (e.g. Breakfast only in the morning).
     // Statuses the guest can see: with a kitchen screen also "Cooking" and "Ready".
     info.kitchen_screen = !!info.kitchen_screen && !!t.ent.features.kitchen_display;
-    return { info, menu: menu.filter((c) => c.items.length && c.open_now), order, openRequests: requests, onlinePay, branding, guestOrdering: t.ent.features.guest_ordering };
+    // Just paid and nothing new ordered: offer the guests their order's feedback link (for 45 minutes, unrated only).
+    const feedback = !order && t.ent.features.feedback && info.feedback_enabled
+      ? (await tx.query(
+          `select o.feedback_token as token, o.order_no from orders o
+            where o.table_id = $1 and o.status = 'paid' and o.closed_at > now() - interval '45 minutes'
+              and not exists (select 1 from feedback f where f.order_id = o.id)
+            order by o.closed_at desc limit 1`,
+          [t.tableId],
+        )).rows[0] ?? null
+      : null;
+    delete info.feedback_enabled;
+    // The counter is offline: nobody would see or print a guest's order, so ordering and paying from the phone pause.
+    const paused = await countersOffline(tx, t.outletId);
+    return { info, feedback, paused, menu: menu.filter((c) => c.items.length && c.open_now), order, openRequests: requests, onlinePay, branding, guestOrdering: t.ent.features.guest_ordering };
   });
   res.json(data);
 });
 
+/** Guest orders and online payments wait while the outlet's counter is offline. */
+async function assertCountersOnline(t: { db: { tenantId: string; isSuperAdmin: boolean }; outletId: string }) {
+  if (await withContext(t.db, (tx) => countersOffline(tx, t.outletId))) {
+    throw new HttpError(409, "The restaurant's counter is offline for a moment, so ordering and paying from your phone are paused. Your waiter can take your order.", "counters_offline");
+  }
+}
+
 publicRouter.post("/t/:token/orders", writeLimiter, async (req, res) => {
   const t = await resolveTable(req);
+  await assertCountersOnline(t);
   // Waiter-only restaurants: guests can see the menu but every order goes through staff.
   if (!t.ent.features.guest_ordering) throw new HttpError(403, "Ordering from your phone is off here. Please tell your waiter what you would like.", "guest_ordering_off");
   const input = z.object({
@@ -100,6 +123,7 @@ publicRouter.post("/t/:token/orders", writeLimiter, async (req, res) => {
     const lines = await priceLines(tx, t.outletId, input.items, "dine_in");
     let order = (await tx.query("select * from orders where table_id = $1 and status in ('open', 'billed') for update", [t.tableId])).rows[0];
     if (order?.status === "billed") throw conflict("Your bill has been printed. Please ask the staff to add more items.");
+    if (order) await assertOrderDayOpen(tx, order.id);
     if (!order) {
       const { value, day } = await nextCounter(tx, t.outletId, "order");
       order = (await tx.query(
@@ -128,6 +152,7 @@ publicRouter.post("/t/:token/orders", writeLimiter, async (req, res) => {
  * Returns what Razorpay Checkout needs; the amount is decided here, never by the browser.
  */
 publicRouter.post("/t/:token/pay", writeLimiter, async (req, res) => {
+  await assertCountersOnline(await resolveTable(req));
   const t = await resolveTable(req);
   const { tip } = z.object({ tip: z.number().min(0).max(100_000).default(0) }).parse(req.body);
   const result = await withContext(t.db, async (tx) => {
@@ -136,6 +161,7 @@ publicRouter.post("/t/:token/pay", writeLimiter, async (req, res) => {
     if (!creds) throw conflict("Online payment is not available here. Please pay at the counter.");
     const order = (await tx.query("select * from orders where table_id = $1 and status in ('open', 'billed') for update", [t.tableId])).rows[0];
     if (!order) throw notFound("There is no running bill for this table");
+    await assertOrderDayOpen(tx, order.id);
     if (order.status === "open") await billOrder(tx, order);
     const fresh = (await tx.query("select total, paid_total, invoice_no, order_no from orders where id = $1", [order.id])).rows[0];
     const due = round2(Number(fresh.total) - Number(fresh.paid_total));

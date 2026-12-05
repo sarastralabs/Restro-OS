@@ -5,9 +5,13 @@ import { formatINR, type SessionUser } from "@ros/shared";
 import { api } from "@/lib/api";
 import { beep, useLive } from "@/lib/live";
 import { useOutlet } from "@/lib/outlet";
+import { usePrintStatus } from "@/lib/printing";
 import type { Floor, FloorTable, MenuCategory } from "@/lib/types";
 import { REQUEST_LABEL } from "@/lib/types";
+import { DayClosePanel } from "./DayClosePanel";
 import { OrderWorkspace, type Target } from "./OrderWorkspace";
+import { PrintProblems } from "./PrintProblems";
+import { StaffClock } from "./StaffClock";
 import { Badge, Button, ErrorNote, Select } from "./ui";
 
 /**
@@ -22,6 +26,13 @@ export function ServiceScreen({ user, mode }: { user: SessionUser; mode: "pos" |
   const [target, setTarget] = useState<Target | null>(null);
   const [refreshKey, setRefreshKey] = useState(0);
   const [error, setError] = useState<string | null>(null);
+  const [showDay, setShowDay] = useState(false);
+  const [showClock, setShowClock] = useState(false);
+  const canClock = (user.permissions as string[]).includes("staff.clock") && !!user.entitlements?.features.staff;
+  const canDayClose = (user.permissions as string[]).some((p) => p === "day.close" || p === "cash.manage");
+  const [staleDay, setStaleDay] = useState<{ day: string; days: number } | null>(null);
+  // Thermal printers: the counter watches for prints that failed or that no computer picked up.
+  const { status: printStatus, reload: reloadPrint } = usePrintStatus(outletId, { watch: mode === "pos" });
   const lastRequests = useRef<number>(0);
 
   const loadFloor = useCallback(async () => {
@@ -48,14 +59,30 @@ export function ServiceScreen({ user, mode }: { user: SessionUser; mode: "pos" |
 
   useEffect(() => { loadFloor(); loadMenu(); }, [loadFloor, loadMenu]);
 
+  // A business day nobody closed keeps taking new bills on its old date; warn the counter.
+  const loadStale = useCallback(async () => {
+    if (!outletId || mode !== "pos" || !canDayClose) return;
+    try {
+      const d = await api<{ day: { day: string } | null; staleDays?: number }>(`/day/current?outletId=${outletId}`);
+      setStaleDay(d.day && (d.staleDays ?? 0) > 0 ? { day: d.day.day, days: d.staleDays! } : null);
+    } catch {
+      setStaleDay(null);
+    }
+  }, [outletId, mode, canDayClose]);
+  useEffect(() => { loadStale(); }, [loadStale]);
+
   useLive((e) => {
     if (e.outletId && e.outletId !== outletId) return;
     if (e.kind === "menu") loadMenu();
     loadFloor();
+    loadStale();
     setRefreshKey((k) => k + 1);
   });
 
   if (!outletId) return <ErrorNote message={outletError ?? "You are not assigned to an outlet yet."} />;
+
+  if (showClock && outletId) return <StaffClock outletId={outletId} onBack={() => setShowClock(false)} />;
+  if (showDay) return <DayClosePanel user={user} outletId={outletId} onBack={() => { setShowDay(false); loadFloor(); }} />;
 
   if (target) {
     return (
@@ -65,6 +92,7 @@ export function ServiceScreen({ user, mode }: { user: SessionUser; mode: "pos" |
         target={target}
         menu={menu}
         kitchenScreen={!!floor?.outlet.kitchen_screen}
+        printing={printStatus ? { billPrinter: printStatus.billPrinter, printers: printStatus.printers } : undefined}
         mode={mode}
         refreshKey={refreshKey}
         onClose={() => { setTarget(null); loadFloor(); }}
@@ -96,11 +124,22 @@ export function ServiceScreen({ user, mode }: { user: SessionUser; mode: "pos" |
           <div className="flex gap-2">
             <Button variant="secondary" onClick={() => setTarget({ kind: "new", type: "takeaway" })}>+ Takeaway</Button>
             <Button variant="secondary" onClick={() => setTarget({ kind: "new", type: "delivery" })}>+ Delivery</Button>
+            {canClock && <Button variant="secondary" onClick={() => setShowClock(true)}>Staff clock</Button>}
+            {canDayClose && <Button variant="secondary" onClick={() => setShowDay(true)}>Day close</Button>}
           </div>
         )}
       </div>
 
       <ErrorNote message={error} />
+
+      {mode === "pos" && printStatus && <PrintProblems problems={printStatus.problems} onChange={reloadPrint} />}
+
+      {staleDay && (
+        <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl bg-amber-50 px-4 py-3 text-sm text-amber-900 ring-1 ring-amber-200" role="alert">
+          <span>Business day <b>{staleDay.day}</b> is still open from {staleDay.days} day{staleDay.days === 1 ? "" : "s"} ago, so new bills are counted on it. Close it to start a fresh day.</span>
+          <Button variant="secondary" onClick={() => setShowDay(true)}>Close it</Button>
+        </div>
+      )}
 
       {requests.length > 0 && (
         <div className="space-y-2">

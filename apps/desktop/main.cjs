@@ -10,8 +10,13 @@ const { app, BrowserWindow, Menu, shell, session, ipcMain, nativeImage, net, saf
 const path = require("node:path");
 const fs = require("node:fs");
 const os = require("node:os");
+const { startPrintAgent } = require("./printing.cjs");
+const { setupOffline } = require("./offline/main-offline.cjs");
 
 const smoke = process.argv.includes("--smoke");
+// RESTRO_USER_DATA: keep this instance's data (registration, offline orders) in its own folder, e.g. for tests.
+// On Windows the APPDATA variable alone doesn't move it.
+if (process.env.RESTRO_USER_DATA) app.setPath("userData", process.env.RESTRO_USER_DATA);
 process.env.RESTRO_DESKTOP_VERSION = app.getVersion();
 
 function config() {
@@ -90,11 +95,15 @@ async function activate(code) {
       body: JSON.stringify({ code, label: os.hostname().slice(0, 60) }),
     });
     const data = await res.json().catch(() => ({}));
-    if (!res.ok) return { ok: false, error: data.error || "Could not set up this computer." };
+    if (!res.ok) {
+      console.warn(`[setup] activation refused (HTTP ${res.status}): ${data.error || "no reason given"}`);
+      return { ok: false, error: data.error || "Could not set up this computer." };
+    }
     const device = { deviceToken: data.deviceToken, restaurant: data.restaurant, outlet: data.outlet, activatedAt: new Date().toISOString() };
     saveDevice(device);
     return { ok: true, device };
-  } catch {
+  } catch (e) {
+    console.warn(`[setup] activation failed: ${e && e.message}`);
     return { ok: false, error: "Can't reach Restro OS. Check the internet connection and try again." };
   }
 }
@@ -124,6 +133,8 @@ async function refreshDevice() {
 // Window ------------------------------------------------------------------------------------
 
 let win = null;
+/** Offline mode (set up after the window exists; not in smoke runs). */
+let offline = null;
 
 function startPage() {
   const d = loadDevice();
@@ -186,6 +197,8 @@ function createWindow() {
       console.log(`SMOKE FAIL could not load ${url} (${code})`);
       app.exit(1);
     }
+    // With a copy of the menu, the counter keeps working offline; without one, a page that retries.
+    if (offline?.onLoadFailed()) return;
     win.loadFile(path.join(__dirname, "offline.html"));
   });
 
@@ -193,7 +206,7 @@ function createWindow() {
     win.webContents.once("did-finish-load", async () => {
       await new Promise((r) => setTimeout(r, 4000));
       // Optional: sign in with a staff PIN through the real page, to check the outlet lock end to end.
-      if (process.env.RESTRO_SMOKE_PIN && /^\d{4,6}$/.test(process.env.RESTRO_SMOKE_PIN)) {
+      if (process.env.RESTRO_SMOKE_PIN && /^\d{4}$/.test(process.env.RESTRO_SMOKE_PIN)) {
         // Start signed out, on this computer's sign-in page.
         await win.webContents.executeJavaScript("localStorage.removeItem('ros.token'); localStorage.removeItem('ros.user');");
         await win.loadURL(new URL(`/r/${loadDevice().restaurant.slug}`, WEB).toString());
@@ -308,6 +321,23 @@ app.whenReady().then(async () => {
   await refreshDevice();
 
   createWindow();
+
+  // Thermal printing: this computer prints the jobs for its printers, whether or not anyone is signed in.
+  if (!smoke) {
+    const workDir = path.join(app.getPath("userData"), "print");
+    fs.mkdirSync(workDir, { recursive: true });
+    startPrintAgent({
+      apiUrl: API.toString(),
+      getDeviceToken: () => loadDevice()?.deviceToken ?? null,
+      listSystemPrinters: async () => (win && !win.isDestroyed() ? (await win.webContents.getPrintersAsync()).map((p) => p.name) : []),
+      sendOpts: { workDir },
+    });
+    offline = setupOffline({
+      app, ipcMain, safeStorage, getWindow: () => win, apiUrl: API.toString(), loadDevice,
+      onlineStart: () => startPage(),
+    });
+  }
+
   app.on("second-instance", () => {
     if (win.isMinimized()) win.restore();
     win.focus();

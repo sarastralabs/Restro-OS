@@ -48,7 +48,7 @@ Each restaurant connects **its own** Razorpay account under Dashboard → Paymen
 
 - Staff can't yet show a payment QR from the counter. Counter UPI and card payments are still recorded by hand.
 - Online refunds go through the Razorpay dashboard; they aren't built in yet.
-- Bills and QR codes print through the browser. Direct ESC/POS thermal-printer printing is still to come.
+- QR codes, the day-end report, and bills at outlets with no bill printer print through the browser. KOTs and bills print directly on thermal printers once they're set up (see [Thermal printing](#thermal-printing)).
 - The waiter and POS screens are responsive web pages; the native Expo app is still to come.
 - No GST is charged on the service charge yet.
 
@@ -79,6 +79,8 @@ pnpm dev
 - API: http://localhost:4100 (port 4000 was taken by another container on this machine)
 
 The demo logins are listed at the top of `apps/api/scripts/seed.ts`.
+
+For demos of the Monthly and Feedback dashboards, `pnpm db:seed:history` adds 13 months of Spice Garden sales: about 17,000 orders, busier at weekends and at dinner, with guest ratings on about 3 in 10 of them. The data is the same on every run. `pnpm db:seed:history --remove` takes them out again; it removes only rows tagged `demo-history`. `pnpm test` clears the Koramangala outlet's orders, so run `--remove` and then the seed again after testing.
 
 ## Apps
 
@@ -246,6 +248,171 @@ Many restaurants have no screen in the kitchen, so it's a switch per outlet:
 
 Demo data: Spice Garden Indiranagar has the kitchen screen on with kitchen PIN **7777**; Koramangala has it off.
 
+## Day close
+
+Each outlet works in **business days**. A day opens with the first order or the first shift, and stays open past midnight until someone closes it. Orders, invoices and reports are counted on the business day, not on the calendar date.
+
+- **Shifts** (counter → **Day close**): the cashier starts a shift with the cash already in the drawer. The first shift sets the day's opening float. Only one shift runs at a time.
+- **Handover:** the outgoing cashier counts the drawer. The shift ends with expected vs counted cash, and the next cashier's shift starts with the counted cash as its float.
+- **Cash in / cash out:** petty cash, bank drops and change top-ups, each with a reason. They need a running shift.
+- **Closing the day:** count the cash (UPI and card optional, checked against terminal slips). It's compared with the system's totals per payment method: cash, UPI, card, online.
+  - Bills still running, and online payments still in progress, block the close and are listed.
+  - Expected cash = opening float + cash payments + cash in − cash out. Change given back is not counted.
+  - A close waits for orders still being created, so no order lands on a day that has just closed.
+- **A closed day is locked:** no new orders, items, bills, discounts, payments, cancels or QR orders on it. A Razorpay payment confirmed after the close is still recorded, and flagged on the report.
+- **Reopening:** owner only (`day.reopen`), only the latest closed day, with a reason that goes to the activity log.
+- **Day-end report** (Dashboard → **Day close**): sales, GST (CGST + SGST), discounts, tips, payment methods (system vs counted), cash reconciliation, shifts, cash entries, channels and voids. Printable.
+
+Safeguards:
+
+- **Blind count:** people without `reports.view` (counter cashiers) are never sent what the drawer should hold, or any open-day sales figure it could be worked out from. Owners and managers see everything. Closed days show everything.
+- **Allowed cash difference** per outlet (owner only, default ₹50, Dashboard → Day close). A handover or close further off than this needs a note. The refusal never reveals the amount. Each refused count is logged (`day.count_refused`) and counted on the day-end report, so repeated guessing shows up. The limit in force at close is kept on the day.
+- **Forgotten days:** a day still open from an earlier date shows a warning on the counter and in the Day close panel, because new bills keep landing on its old date.
+
+Permissions: `cash.manage` (shifts, cash entries, handover), `day.close`, `day.reopen`. The **Day close** plan feature (on in every plan) removes all three when switched off.
+
+Code: migrations `016`, `017`, `apps/api/src/lib/dayclose.ts`, `apps/api/src/routes/dayclose.ts`. Test: `apps/api/test/dayclose.test.ts`.
+
+## Monthly analytics
+
+Dashboard → **Monthly** (owner or manager, `reports.view`, plan feature **Reports**). Pick a month, and optionally one outlet. Every figure is compared with the **month before** and the **same month last year**.
+
+- **The month that's still running is month to date.** On 5 December, 1–5 December is compared with 1–5 November and 1–5 December last year, never with whole months.
+- **Headline:** net sales, paid orders, average bill and sales per dine-in guest, each with its change on last month and last year. A change is shown with an arrow and a sign as well as a colour.
+- **Charts:**
+  - net sales for the last 12 months;
+  - net sales by day, this month against last month;
+  - when orders come in (weekday × hour);
+  - average sales by weekday.
+
+  Every chart has hover details and a **Show as table** view.
+- **Outlets compared:** share of sales, changes on last month and last year, orders, average bill, **table turns per day** (dine-in bills ÷ (tables × trading days)) and **average dine-in time** (seated to paid; bills settled within 5 minutes are left out).
+- **Channels** (dine-in, takeaway, delivery), **payment methods**, and **where orders came from** (counter, waiter app, guest QR).
+- **Best dishes**, by sales. **Slowest dishes**: dishes on the menu for at least 7 days that earned least, including ones nobody ordered, never one of the best sellers.
+- **Definitions:** sales are paid orders on their business day (the Day close day), including GST. Hours and weekdays are in each outlet's own time zone.
+- **PDF export:** **Download PDF** creates an A4 report with the same figures. Amounts print as `Rs.`, because the PDF's built-in fonts have no `₹`.
+- **Monthly email** (owner, `settings.manage`):
+  - **Setup:** turn it on and list up to 10 addresses. Last month's report is emailed from **08:00 on the 1st**, in the restaurant's time zone: the headline figures in the message, and the PDF attached.
+  - **Reliability:** each month is sent once, even with two API servers running. A failed send is tried again an hour later, 3 tries in all.
+  - **Sending by hand:** **Email the … report now** sends any month. Every send is listed with its result.
+  - **Server setup:** email needs `SMTP_URL` and `MAIL_FROM` set on the server (see `apps/api/.env.example`). Any SMTP provider works. Without them, the settings are saved and the dashboard says email isn't set up yet.
+  - **WhatsApp:** delivery needs a WhatsApp Business provider and is not built yet.
+
+Code: migration `019`, `apps/api/src/lib/analytics.ts`, `reportPdf.ts`, `monthlyReports.ts`, `mailer.ts`, `apps/api/src/routes/analytics.ts`, `apps/web/src/components/dashboard/MonthlyTab.tsx`, `apps/web/src/components/charts.tsx`. Test: `apps/api/test/analytics.test.ts` (figures checked against hand-computed numbers).
+
+## Offline mode (desktop counter)
+
+When the internet drops, the desktop app switches to a built-in **offline counter**, with a red **OFFLINE** banner. The counter keeps taking orders, printing and taking payments; everything uploads when the connection is back.
+
+- **What works offline:** takeaway, delivery and table orders, with sizes, add-ons and notes. **Send to kitchen** prints a KOT per station; **Print bill** prints the GST bill; payments are cash (with change), card or UPI. Orders can be cancelled before payment, and a bill or receipt can be printed again. Combos, discounts and voiding dishes already sent to the kitchen need the internet.
+- **How it stays ready:** while online, the app keeps a copy of the outlet's menu (this outlet's prices, stock and serving hours), tables, its own printers and the open business day. The copy is refreshed on start and every 5 minutes, and saved encrypted with the OS keychain. Offline orders are saved the same way, written atomically.
+- **When it switches:** two missed checks in a row (5 seconds apart), or the page failing to load. A computer that has never been online shows "can't connect" instead.
+- **Numbers that never clash:** each computer has its own offline series at its outlet (D1, D2…). Orders are `#D1-12` and KOTs `D1-K7`, and invoices are numbered per business day in that series, e.g. `BLR-IND/261205/D1-0003`. They're unique against the server and against other computers, and each series runs in order. A computer that's set up again gets a new series starting at 0001. A reinstalled computer carries on past the highest numbers the server has seen from it.
+- **When the connection returns:**
+  - Paid and cancelled orders upload by themselves.
+  - Running orders upload when the cashier taps **Return to Restro OS**, so an order being typed is never locked. They then carry on in the normal counter.
+  - The upload keeps the printed bill as the guest paid it: invoice number, totals and payments; change isn't counted as money in. Nothing prints again.
+  - The same order sent twice is recognised by its own id and not created twice. A reused number for a different order is refused and stays on the computer with the reason.
+  - **Noted on the order** (shown in the counter's order panel): a price that differs from the menu now, totals that don't add up, a closed business day. If the table had another running order meanwhile, the offline order is saved without the table, named after it ("Table T1 (offline)"), for the counter to move or settle.
+- **While a counter is offline** (the outlet's computers were working in the last 12 hours and none has answered for 90 seconds), the guest QR page pauses ordering and online payment, with a banner, because nobody would see or print those orders. Waiters keep taking orders on the phone app.
+- **Day close** won't close while a computer has offline orders not uploaded: their money isn't in the totals. The Day close panel names the computer.
+- **Same results online and offline:** the desktop runs its own copy of the pricing, the serving-hours check and the KOT/bill layouts (`apps/desktop/offline/`). The API tests check them against the server's: totals on 2,000 random orders, serving hours against the database's own check, and tickets byte for byte.
+- **For tests:** `RESTRO_USER_DATA=<folder>` gives an app instance its own data folder.
+
+Code: migration `022`, `apps/api/src/lib/offline.ts`, `apps/api/src/routes/offline.ts`, `apps/desktop/offline/*.cjs`, `apps/desktop/offline-counter.html/.js`; `computeTotals` in `packages/shared` is the single totals definition. Test: `apps/api/test/offline.test.ts`.
+
+## Staff management
+
+Rosters, attendance, leave, tip pooling, staff performance and payroll. The plan feature is **Staff management** (on in every plan).
+
+- **Staff clock** (counter → **Staff clock**, `staff.clock`):
+  - **Who:** staff type their own PIN. It identifies them, and they must work at this outlet. The outlet's counter and kitchen PINs are not people and don't work.
+  - **What they can do:** clock in or out, see their shifts for the next 7 days, ask for leave (casual, sick, earned or unpaid; whole days or a half day), and cancel a request still waiting.
+  - **Privacy:** nothing stays signed in. The screen clears 5 seconds after clocking in or out, and after 30 seconds without a tap.
+  - **Mistyped PINs:** 8 wrong PINs lock the clock on that counter for 15 minutes. A wrong PIN never signs the counter itself out.
+- **Dashboard → Team** (owner or manager, `staff.manage`):
+  - **Roster:** a week as a staff × days grid. Shifts can run past midnight; overlapping shifts and shifts on approved leave are refused. **Copy last week** skips anything that would clash and lists it. Leave shows in the grid.
+  - **Attendance:**
+    - hours per person, split into regular and overtime;
+    - starts more than 10 minutes after the rostered start;
+    - clock-ins with no clock-out after 16 hours;
+    - rostered shifts nobody clocked in for.
+
+    Managers add missed time or correct an entry, always with a note. The old and new times go to the activity log. Entries can't overlap, can't be in the future, and can't be longer than 24 hours.
+  - **Leave:** requests waiting for a decision come first, with a count on the tab. Managers approve, or turn down with a reason; nobody decides their own leave. A manager can also enter leave for someone, approved straight away. Requests show whether they have rostered shifts on those days.
+  - **Tips:** an outlet's tips for a period, shared by hours clocked × a weight per role (default waiter 1, cashier 0.5, kitchen 0.5, manager 0). Shares are rounded to the paisa and always add up to the total exactly. **Share and lock** finalises a period, which then feeds payroll. Locked periods can't overlap; **Undo** reopens one, and the undo is logged.
+  - **Performance**, per person:
+    - paid orders they took or entered, sales, average bill, hours, and sales per hour;
+    - dishes they voided after the kitchen had them;
+    - discounts they gave: paid orders whose final discount they set, and the amount;
+    - orders they cancelled;
+    - the guest service rating on their tables (from Guest feedback).
+  - **Payroll:** days worked, regular and overtime hours, hourly rate, regular and overtime pay, tips (locked shares), and paid and unpaid leave days. **Download CSV** exports it for the accountant; cells that look like spreadsheet formulas are exported as text. Pay is worked out only for staff with an hourly rate (set on the Payroll view).
+  - **Settings** (owner only): overtime starts after N hours a day (default 9), paid at N× (default 2×, as many states set under the Shops & Establishments Acts); tip weights per role.
+- **Definitions:** a shift's hours belong to the day it started, in the outlet's time zone. Overtime is each day's hours past the threshold.
+- **Not built yet:** clocking in from the waiter's phone app. Waiters use the counter's Staff clock.
+
+Code: migration `021`, `apps/api/src/lib/staff.ts`, `apps/api/src/routes/staff.ts`, `apps/web/src/components/StaffClock.tsx`, `apps/web/src/components/dashboard/TeamTab.tsx`. Test: `apps/api/test/staff.test.ts`.
+
+## Guest feedback
+
+After paying, guests rate **food**, **service** and, if they ate in, **ambience**, on 1–5 stars. They can also tap 👍 or 👎 on the dishes they had, leave a comment, and add their name or phone number.
+
+- **Where guests are asked:**
+  - **The table's QR page,** for 45 minutes after the bill is paid, until someone rates it or the table orders again.
+  - **The bill:** a short link and a QR code to `/f/<token>`, on thermal bills (an ESC/POS QR code) and on the on-screen bill and receipt.
+
+  Each order has its own unguessable link. A rating is accepted once per order, only after payment, and for up to 7 days.
+- **Low ratings** (any score of 2 stars or less) open an alert:
+  - a red count on the dashboard's **Feedback** tab, which updates live;
+  - an email to the owner and that outlet's managers, if email is set up;
+  - the manager resolves it with a note ("called the guest, refunded the dal"), which is kept.
+- **Google reviews:** each outlet can save its Google review link (Dashboard → Feedback → settings).
+  - **Happy guests** (every score 4 or more, average 4.5 or more) are asked prominently to review on Google.
+  - **Every other guest** can still reach the link. Google's rules forbid offering reviews only to happy customers ("review gating"), so the link is never hidden from unhappy guests.
+  - Taps on the link are counted.
+- **Dashboard → Feedback** (owner or manager, `feedback.manage`):
+  - open alerts;
+  - overall rating, response rate, share of happy guests, low ratings, and taps through to Google;
+  - average food, service and ambience scores, and their weekly trend;
+  - **by waiter** (service score, low ratings);
+  - **by dish** (👍 and 👎, and the food score of the visits that included it);
+  - the latest comments.
+- **Switches:** feedback can be turned off per outlet. The plan feature **Guest feedback** (on in every plan) turns it off for the whole restaurant.
+
+Code: migration `020`, `apps/api/src/lib/feedback.ts`, `apps/api/src/routes/feedback.ts`, `apps/web/src/app/f/[token]/page.tsx`, `apps/web/src/components/dashboard/FeedbackTab.tsx`. Test: `apps/api/test/feedback.test.ts`.
+
+## Thermal printing
+
+KOTs and bills print directly on ESC/POS thermal printers (58 mm or 80 mm) through the **desktop app** at the outlet.
+
+- **Setup** (Dashboard → **Printers**, owner or manager, `printers.manage`). For each printer, choose:
+  - **How it's connected:**
+    - **Network** (LAN or Wi-Fi): its IP address and port (usually 9100). Any Restro OS computer at the outlet prints to it, unless it's tied to one computer.
+    - **USB or Bluetooth:** a printer installed on one computer, with its driver. That computer reports its installed printers, so the dashboard offers them in a list. The list refreshes every 2 minutes.
+  - **What it prints:** KOTs for one or more kitchen stations (kitchen, tandoor, bar…), and/or bills.
+  - Paper width, copies (1–3), and on/off.
+- **Test print:** from the dashboard, or by the counter (`billing.collect`).
+- **What prints, and when:**
+  - **KOT:** when an order or more items go to the kitchen, from any source (counter, waiter app, guest QR). Each station's KOT goes to that station's printers. A station with no printer prints nothing; the kitchen screen still shows it.
+  - **VOID slip:** when a dish the kitchen already has is voided, or the order is cancelled. It goes to that station's printers.
+  - **Bill:** when the counter bills an order. A bill printed again after a reopen is marked **DUPLICATE**.
+  - **Reprints:** **KOT n · Reprint** on any dish in the order panel (marked **REPRINT**), and **Print on bill printer** on the bill or receipt (marked **DUPLICATE**). The browser's print is still offered.
+- **How it works:** every print is a job in the database (`print_jobs`). The API builds the ESC/POS bytes when the job is created, so a ticket prints as it was at that moment. The desktop app's print agent (`apps/desktop/printing.cjs`):
+  - asks for its jobs every 2 seconds, signed in with the computer's device token, so it prints even when nobody is signed in;
+  - sends network jobs over raw TCP;
+  - sends USB/Bluetooth jobs through the OS spooler: Windows via `winspool` (a PowerShell script, no native modules), macOS/Linux via `lp -o raw`.
+- **Reliability:**
+  - Two computers never print the same job (`for update skip locked`).
+  - A job whose computer stops answering for a minute is handed out again, up to 3 tries.
+  - A failed send is retried once after 2 seconds, then reported.
+  - Jobs waiting more than 30 minutes are not printed late; they're marked failed, for staff to reprint.
+- **At the counter:** prints that failed, or that no computer has picked up after 20 seconds, show in a red box with the reason, **Retry** and **Dismiss**. The Printers tab shows recent prints and whether each computer's agent is running.
+- **Text:** thermal printers only print their built-in characters, so tickets are plain ASCII: `₹` prints as `Rs.`, accents are dropped, and other scripts (e.g. Hindi dish names) print as `?`.
+- **Not checked by the API:** with a USB/Bluetooth printer, Windows accepts the job into its print queue even if the printer is off. The ticket prints when the printer comes back, and errors show in the Windows queue, not in Restro OS. Network printers report errors straight away.
+
+Code: migration `018`, `apps/api/src/lib/escpos.ts`, `apps/api/src/lib/printing.ts`, `apps/api/src/routes/printing.ts`, `apps/desktop/printing.cjs`. Test: `apps/api/test/printing.test.ts` (includes the desktop agent printing to a fake network printer).
+
 ## Waiter-only ordering
 
 The **Guests order from QR** switch (per plan, or per restaurant in the Super Admin console) controls whether guests can order from the table QR. Turned off:
@@ -302,3 +469,23 @@ Default permissions are in `packages/shared/src/index.ts`. Owners can override t
 | GET/POST/PATCH | `/users` | Owner, manager |
 | GET, PUT | `/roles`, `/roles/:role` | Owner |
 | GET | `/audit-logs` | Owner, manager, Super Admin |
+| GET | `/day/current`, `/day`, `/day/:id/report` | `cash.manage` / `day.close` / `reports.view` |
+| POST | `/day/shifts`, `/day/cash-entries`, `/day/handover` | `cash.manage` |
+| POST | `/day/close` | `day.close` |
+| POST | `/day/:id/reopen` | `day.reopen` (owner) |
+| GET, PUT | `/day/settings` | Read: day-close users; change: owner (`settings.manage`) |
+| GET, POST, PUT, DELETE | `/printers`, `/printers/:id` | `printers.manage` (owner, manager) |
+| POST | `/printers/:id/test` | `printers.manage` or `billing.collect` |
+| GET | `/print/status` (counter alerts), `/print/jobs` (log) | Staff / `printers.manage` |
+| POST | `/print/kots/:id`, `/print/orders/:id/bill` (reprints), `/print/jobs/:id/retry` or `/dismiss` | Staff |
+| POST | `/print/agent/hello`, `/print/agent/claim`, `/print/agent/jobs/:id/result` | Desktop print agent (`x-device-token`) |
+| GET | `/analytics/monthly?month=YYYY-MM[&outletId=]`, `/analytics/monthly.pdf` | `reports.view` |
+| GET, PUT | `/analytics/report-settings` | Owner (`settings.manage`) |
+| POST | `/analytics/report-settings/send` | Owner (`settings.manage`) |
+| GET, POST | `/public/feedback/:token`, `/public/feedback/:token/google` | Guests (the link on their bill) |
+| GET | `/feedback/summary`, `/feedback/list`, `/feedback/alerts/count`, `/feedback/settings` | `feedback.manage` (owner, manager) |
+| POST, PUT | `/feedback/:id/resolve`, `/feedback/settings` | `feedback.manage` |
+| POST | `/staff/clock/identify`, `/staff/clock`, `/staff/clock/leave`, `/staff/clock/leave/:id/cancel` | `staff.clock` (the counter), with the person's PIN |
+| GET, PUT, POST, PATCH, DELETE | `/staff/people`, `/staff/roster…`, `/staff/attendance…`, `/staff/leave…`, `/staff/tips…`, `/staff/performance`, `/staff/payroll` | `staff.manage` (owner, manager) |
+| GET, PUT | `/staff/settings` | Read: `staff.manage`; change: owner |
+| GET, POST | `/offline/snapshot`, `/offline/sync`, `/offline/status` | Desktop computer (`x-device-token`) |

@@ -76,7 +76,7 @@ async function finishLogin(req: Request, res: Response, row: AuthRow) {
   res.json({ token, user });
 }
 
-const pinField = z.string().regex(/^\d{4,6}$/, "PIN must be 4 to 6 digits");
+const pinField = z.string().regex(/^\d{4}$/, "PIN must be 4 digits");
 const pinSchema = z.discriminatedUnion("device", [
   // Waiter app: Waiter ID (e.g. 881001 = restaurant 88, outlet 1, waiter 001) + PIN. Nothing else needed.
   z.object({ device: z.literal("mobile"), staffCode: z.string().trim().regex(/^\d{4,12}$/, "Enter your Waiter ID"), pin: pinField }),

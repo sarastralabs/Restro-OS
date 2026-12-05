@@ -1,0 +1,89 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:" />
+  <title>Restro OS · Offline counter</title>
+  <style>
+    :root { --ink: #1c1917; --ink2: #78716c; --line: #e7e5e4; --bg: #fafaf9; --brand: #ea580c; --red: #b91c1c; --green: #15803d; --amber: #b45309; }
+    * { box-sizing: border-box; }
+    body { margin: 0; font: 14px/1.4 system-ui, -apple-system, "Segoe UI", sans-serif; color: var(--ink); background: var(--bg); height: 100vh; display: flex; flex-direction: column; }
+    button { font: inherit; cursor: pointer; border: 0; border-radius: 10px; padding: 8px 12px; background: #fff; box-shadow: inset 0 0 0 1px var(--line); color: var(--ink); }
+    button:hover:not(:disabled) { background: #f5f5f4; }
+    button:disabled { opacity: .45; cursor: default; }
+    button.primary { background: var(--brand); color: #fff; box-shadow: none; }
+    button.primary:hover:not(:disabled) { background: #c2410c; }
+    button.danger { color: var(--red); }
+    input, select { font: inherit; padding: 7px 10px; border: 1px solid #d6d3d1; border-radius: 8px; background: #fff; width: 100%; }
+    header { display: flex; align-items: center; gap: 12px; padding: 10px 16px; background: #fff; border-bottom: 1px solid var(--line); }
+    .pill { font-weight: 700; font-size: 12px; letter-spacing: .04em; padding: 4px 10px; border-radius: 999px; }
+    .pill.off { background: #fee2e2; color: var(--red); }
+    .pill.back { background: #dcfce7; color: var(--green); }
+    .muted { color: var(--ink2); }
+    main { flex: 1; display: grid; grid-template-columns: 270px 1fr 380px; min-height: 0; }
+    section { min-height: 0; overflow: auto; padding: 12px; }
+    section + section { border-left: 1px solid var(--line); }
+    h2 { font-size: 13px; text-transform: uppercase; letter-spacing: .05em; color: var(--ink2); margin: 4px 0 8px; }
+    .stack > * + * { margin-top: 8px; }
+    .order { display: block; width: 100%; text-align: left; }
+    .order.sel { box-shadow: inset 0 0 0 2px var(--brand); }
+    .row { display: flex; justify-content: space-between; gap: 8px; align-items: center; }
+    .badge { font-size: 11px; font-weight: 600; padding: 2px 7px; border-radius: 999px; background: #f5f5f4; color: var(--ink2); white-space: nowrap; }
+    .badge.paid { background: #dcfce7; color: var(--green); }
+    .badge.billed { background: #fef3c7; color: var(--amber); }
+    .badge.err { background: #fee2e2; color: var(--red); }
+    .chips { display: flex; gap: 6px; overflow-x: auto; padding-bottom: 6px; }
+    .chips button { white-space: nowrap; padding: 5px 10px; font-size: 13px; }
+    .chips button.on { background: var(--ink); color: #fff; box-shadow: none; }
+    .grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(170px, 1fr)); gap: 8px; }
+    .dish { text-align: left; min-height: 64px; }
+    .dish small { display: block; color: var(--ink2); }
+    .line { padding: 8px 0; border-bottom: 1px solid var(--line); }
+    .qty { display: inline-flex; align-items: center; gap: 6px; }
+    .qty button { padding: 2px 9px; }
+    .totals > div { display: flex; justify-content: space-between; padding: 2px 0; }
+    .totals .grand { font-size: 18px; font-weight: 700; }
+    .note { padding: 8px 10px; border-radius: 8px; font-size: 13px; }
+    .note.err { background: #fee2e2; color: var(--red); }
+    .note.ok { background: #dcfce7; color: var(--green); }
+    .note.warn { background: #fef3c7; color: var(--amber); }
+    dialog { border: 0; border-radius: 14px; padding: 18px; width: 420px; box-shadow: 0 20px 60px rgba(0,0,0,.25); }
+    dialog::backdrop { background: rgba(0,0,0,.35); }
+    label.opt { display: flex; align-items: center; gap: 8px; padding: 6px 0; }
+    label.opt input { width: auto; }
+    .empty { color: var(--ink2); text-align: center; padding: 40px 10px; }
+  </style>
+</head>
+<body>
+  <header>
+    <strong>Restro OS</strong>
+    <span id="outlet" class="muted"></span>
+    <span id="pill" class="pill off">OFFLINE</span>
+    <span id="banner" class="muted" style="flex:1">Orders are saved on this computer and upload when the internet is back.</span>
+    <span id="pending" class="badge"></span>
+    <button id="return" class="primary" disabled>Return to Restro OS</button>
+  </header>
+  <main>
+    <section class="stack" aria-label="Orders">
+      <h2>New order</h2>
+      <div class="row"><button id="newTakeaway" style="flex:1">+ Takeaway</button><button id="newDelivery" style="flex:1">+ Delivery</button></div>
+      <div class="row"><select id="table" aria-label="Table"></select><input id="guests" type="number" min="1" max="99" placeholder="Guests" style="width:90px" aria-label="Guests" /></div>
+      <button id="newTable">Start table order</button>
+      <h2 style="margin-top:16px">Orders on this computer</h2>
+      <div id="orders" class="stack"></div>
+    </section>
+    <section aria-label="Menu">
+      <input id="search" placeholder="Search dishes" aria-label="Search dishes" />
+      <div id="cats" class="chips" style="margin-top:8px"></div>
+      <div id="menu" class="grid"></div>
+    </section>
+    <section aria-label="Ticket" id="ticket"></section>
+  </main>
+
+  <dialog id="options" aria-label="Dish options">
+    <form method="dialog" id="optForm" class="stack"></form>
+  </dialog>
+
+  <script src="offline-counter.js"></script>
+</body>
+</html>

@@ -21,6 +21,10 @@
     "files": [
       "main.cjs",
       "preload.cjs",
+      "printing.cjs",
+      "offline/**",
+      "offline-counter.html",
+      "offline-counter.js",
       "offline.html",
       "setup.html",
       "config.json",

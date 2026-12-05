@@ -36,6 +36,13 @@ export const PERMISSIONS = [
   "reports.view",
   "audit.view",
   "settings.manage",
+  "cash.manage",
+  "day.close",
+  "day.reopen",
+  "printers.manage",
+  "feedback.manage",
+  "staff.manage",
+  "staff.clock",
 ] as const;
 export type Permission = (typeof PERMISSIONS)[number];
 
@@ -58,8 +65,14 @@ export const ROLE_DEFAULT_PERMISSIONS: Record<Role, readonly Permission[]> = {
     "kds.view",
     "reports.view",
     "audit.view",
+    "cash.manage",
+    "day.close",
+    "printers.manage",
+    "feedback.manage",
+    "staff.manage",
+    "staff.clock",
   ],
-  cashier: ["outlets.view", "menu.view", "orders.take", "billing.collect", "kds.view"],
+  cashier: ["outlets.view", "menu.view", "orders.take", "billing.collect", "kds.view", "cash.manage", "day.close", "staff.clock"],
   waiter: ["outlets.view", "menu.view", "orders.take"],
   kitchen: ["outlets.view", "menu.view", "kds.view"],
 };
@@ -98,6 +111,9 @@ export const FEATURES = [
   { key: "desktop_app", label: "Desktop app", description: "Counter and kitchen app for Windows/Mac (PIN sign-in)" },
   { key: "reports", label: "Reports", description: "Sales, tax, top dishes and payment reports" },
   { key: "custom_branding", label: "Custom branding", description: "Restaurant's own logo, name and colour after sign-in" },
+  { key: "day_close", label: "Day close", description: "Cash count, shift handover, cash-in/out entries and a locked business day with a day-end report" },
+  { key: "staff", label: "Staff management", description: "Rosters, clock in/out with PIN, attendance, leave, tip pooling, staff performance and payroll export" },
+  { key: "feedback", label: "Guest feedback", description: "Guests rate food, service and ambience after paying; low ratings alert the manager" },
 ] as const;
 export type FeatureKey = (typeof FEATURES)[number]["key"];
 export const FEATURE_KEYS = FEATURES.map((f) => f.key) as FeatureKey[];
@@ -196,9 +212,37 @@ export interface OrderLineInput {
 
 export interface ComboChoice { groupId: string; itemIds: string[] }
 
+const round2 = (n: number) => Math.round((n + Number.EPSILON) * 100) / 100;
+
+export interface TotalsLine { qty: number; unitPrice: number | string; taxRate: number | string; addons?: { price: number | string }[] }
+export interface OrderTotals { subtotal: number; discount: number; serviceCharge: number; tax: number; roundOff: number; total: number }
+
+/**
+ * An order's totals. Prices exclude GST; the discount applies before tax; tax is per line at the dish's rate; the
+ * service charge is for dine-in only and not taxed; the total rounds to the rupee.
+ * The single definition: the API bills with it, and the desktop's offline counter is tested against it.
+ */
+export function computeTotals(lines: TotalsLine[], discountPct: number, type: OrderType, serviceChargePct: number): OrderTotals {
+  const pct = Number(discountPct) / 100;
+  let subtotal = 0;
+  let tax = 0;
+  for (const l of lines) {
+    const addonTotal = (l.addons ?? []).reduce((s, a) => s + Number(a.price), 0);
+    const gross = l.qty * (Number(l.unitPrice) + addonTotal);
+    subtotal += gross;
+    tax += round2(gross * (1 - pct) * Number(l.taxRate) / 100);
+  }
+  subtotal = round2(subtotal);
+  const discount = round2(subtotal * pct);
+  const serviceCharge = type === "dine_in" ? round2((subtotal - discount) * Number(serviceChargePct) / 100) : 0;
+  const raw = round2(subtotal - discount + serviceCharge + tax);
+  const total = Math.round(raw);
+  return { subtotal, discount, serviceCharge, tax: round2(tax), roundOff: round2(total - raw), total };
+}
+
 /** Realtime event pushed to staff screens (rooms per outlet) and guests (rooms per table). */
 export interface LiveEvent {
-  kind: "order" | "kot" | "item" | "request" | "menu" | "table";
+  kind: "order" | "kot" | "item" | "request" | "menu" | "table" | "print" | "feedback";
   outletId: string;
   orderId?: string;
   tableId?: string;

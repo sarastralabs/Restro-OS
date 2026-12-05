@@ -96,7 +96,9 @@ describe("upsell suggestions", () => {
   });
 
   it("records upsell lines on orders and counts them in the report once paid", async () => {
-    const day = new Date().toLocaleDateString("en-CA", { timeZone: "Asia/Kolkata" });
+    // Sales count on the business day, which can be an earlier date if the outlet's day was never closed.
+    const open = (await call(`/day/current?outletId=${outletId}`, { token: owner })).body.day as { day: string } | null;
+    const day = open?.day ?? new Date().toLocaleDateString("en-CA", { timeZone: "Asia/Kolkata" });
     const before = (await call(`/reports/summary?outletId=${outletId}&from=${day}&to=${day}`, { token: owner })).body.upsell;
 
     const created = await call("/orders", {

@@ -4,10 +4,12 @@ import { z } from "zod";
 import { withContext, type Tx } from "../db.ts";
 import { assertOutlet, can, requireAuth, requirePermission, requireTenantUser, type AuthContext } from "../lib/auth.ts";
 import { audit } from "../lib/audit.ts";
+import { assertOrderDayOpen } from "../lib/dayclose.ts";
 import { badRequest, conflict, forbidden, notFound } from "../lib/http.ts";
 import {
   billOrder, getOrderDetail, hasPendingOnlinePayment, insertLines, nextCounter, priceLines, recalcOrder, round2, sendToKitchen,
 } from "../lib/orders.ts";
+import { queueBill, queueVoids } from "../lib/printing.ts";
 import { publish } from "../realtime.ts";
 import { hasKitchenScreen } from "./kds.ts";
 
@@ -28,6 +30,8 @@ async function lockOrder(tx: Tx, auth: AuthContext, id: string) {
   const order = (await tx.query("select * from orders where id = $1 for update", [id])).rows[0];
   if (!order) throw notFound("Order not found");
   assertOutlet(auth, order.outlet_id);
+  // Every change to an order goes through here, so a closed business day takes no new bills, items or payments.
+  await assertOrderDayOpen(tx, id);
   return order;
 }
 
@@ -193,6 +197,8 @@ ordersRouter.post("/:id/items/:itemId/void", requirePermission("orders.take"), a
     if (!item || item.status === "void") throw notFound("Item not found");
     if (item.status !== "new" && !can(auth, "orders.void")) throw forbidden("A manager must void dishes the kitchen has started");
     await tx.query("update order_items set status = 'void', void_reason = $2, voided_by = $3 where id = $1", [itemId, reason, auth.id]);
+    // The kitchen already has it on a KOT: print a void slip so it is not made.
+    if (item.kot_id && item.status !== "served") await queueVoids(tx, [itemId], reason, auth.id);
     await recalcOrder(tx, id);
     await audit(tx, req, { action: "order.void_item", entity: "order_item", entityId: itemId, outletId: o.outlet_id,
       meta: { orderId: id, name: item.name, qty: item.qty, reason, status: item.status } });
@@ -255,7 +261,10 @@ ordersRouter.post("/:id/bill", requirePermission("billing.collect"), async (req,
       await tx.query("update service_requests set status = 'done', resolved_by = $2, resolved_at = now() where table_id = $1 and type = 'bill' and status = 'open'", [o.table_id, auth.id]);
     }
     await audit(tx, req, { action: "order.bill", entity: "order", entityId: id, outletId: o.outlet_id, meta: { invoiceNo } });
-    return getOrderDetail(tx, id);
+    const detail = await getOrderDetail(tx, id);
+    // A bill printed again after a reopen is a duplicate.
+    await queueBill(tx, detail, auth.id, { duplicate: !!o.invoice_no });
+    return detail;
   });
   publish({ kind: "order", outletId: order.outlet_id, orderId: id, tableId: order.table_id ?? undefined });
   res.json({ order });
@@ -333,8 +342,12 @@ ordersRouter.post("/:id/cancel", requirePermission("orders.void"), async (req, r
     const o = await lockOrder(tx, auth, id);
     assertOpen(o);
     if (Number(o.paid_total) > 0) throw conflict("Refund the payments before cancelling");
+    const inKitchen = (await tx.query<{ id: string }>(
+      "select id from order_items where order_id = $1 and kot_id is not null and status in ('new', 'preparing', 'ready')", [id],
+    )).rows.map((r) => r.id);
     await tx.query("update order_items set status = 'void', void_reason = $2, voided_by = $3 where order_id = $1 and status <> 'void'", [id, reason, auth.id]);
     await tx.query("update orders set status = 'cancelled', closed_at = now(), notes = coalesce(notes || ' | ', '') || 'Cancelled: ' || $2 where id = $1", [id, reason]);
+    await queueVoids(tx, inKitchen, reason, auth.id);
     if (o.table_id) {
       await tx.query("update service_requests set status = 'done', resolved_by = $2, resolved_at = now() where table_id = $1 and status = 'open'", [o.table_id, auth.id]);
     }

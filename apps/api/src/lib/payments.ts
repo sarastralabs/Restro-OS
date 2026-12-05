@@ -132,5 +132,18 @@ export async function capturePayment(tx: Tx, providerOrderId: string, providerPa
      values ($1, $2, 'order.payment_online', 'order', $3, $4)`,
     [o.tenant_id, o.outlet_id, o.id, JSON.stringify({ providerOrderId, providerPaymentId, amount: applied, tip: Number(p.tip), closed })],
   );
+  // The guest's money has really moved, so a payment that arrives after the day was closed is still recorded
+  // (refusing it would leave paid money unrecorded and make Razorpay retry). It is flagged for the owner instead.
+  const closedDay = (await tx.query(
+    "select 1 from business_days b where b.outlet_id = $1 and b.day = $2 and b.status = 'closed'",
+    [o.outlet_id, o.business_day],
+  )).rows[0];
+  if (closedDay) {
+    await tx.query(
+      `insert into audit_logs (tenant_id, outlet_id, action, entity, entity_id, meta)
+       values ($1, $2, 'order.payment_after_day_close', 'order', $3, $4)`,
+      [o.tenant_id, o.outlet_id, o.id, JSON.stringify({ providerOrderId, providerPaymentId, amount: Number(p.amount), tip: Number(p.tip) })],
+    );
+  }
   return { orderId: o.id as string, outletId: o.outlet_id as string, tableId: o.table_id as string | null, changed: true };
 }

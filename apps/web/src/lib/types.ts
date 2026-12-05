@@ -80,6 +80,7 @@ export interface OrderItem {
   notes: string | null;
   status: ItemStatus;
   kot_no: number | null;
+  kot_id: string | null;
   source: string;
   void_reason: string | null;
   combo?: ComboPart[];
@@ -90,6 +91,12 @@ export interface Payment { id: string; method: PaymentMethod; amount: string; ti
 export interface Order {
   id: string;
   outlet_id: string;
+  /** Guest feedback is on at this outlet: the bill carries a link to rate the visit. */
+  feedback_on?: boolean;
+  feedback_token?: string;
+  /** Taken on a counter computer while offline: its offline number, and anything noted when it was uploaded. */
+  offline_ref?: string | null;
+  offline_issues?: string[] | null;
   order_no: number;
   type: OrderType;
   source: string;

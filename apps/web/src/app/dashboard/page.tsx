@@ -15,6 +15,12 @@ import { AppShell } from "@/components/AppShell";
 import { MenuTab } from "@/components/dashboard/MenuTab";
 import { PaymentsTab } from "@/components/dashboard/PaymentsTab";
 import { AppsTab } from "@/components/dashboard/AppsTab";
+import { DayCloseTab } from "@/components/dashboard/DayCloseTab";
+import { MonthlyTab } from "@/components/dashboard/MonthlyTab";
+import { FeedbackTab } from "@/components/dashboard/FeedbackTab";
+import { TeamTab } from "@/components/dashboard/TeamTab";
+import { useLive } from "@/lib/live";
+import { PrintersTab } from "@/components/dashboard/PrintersTab";
 import { LiveTab } from "@/components/dashboard/LiveTab";
 import { ReportsTab } from "@/components/dashboard/ReportsTab";
 import { TablesTab } from "@/components/dashboard/TablesTab";
@@ -33,7 +39,7 @@ interface RoleRow { role: TenantRole; permissions: Permission[]; customised: boo
 interface LogRow { id: number; action: string; entity: string | null; actor_name: string | null; actor_role: string | null; created_at: string; meta: object }
 
 const TENANT_ROLE_LIST = [...TENANT_ROLES];
-type Tab = "live" | "reports" | "menu" | "tables" | "payments" | "apps" | "outlets" | "staff" | "roles" | "activity";
+type Tab = "live" | "reports" | "monthly" | "feedback" | "dayclose" | "menu" | "tables" | "payments" | "printers" | "apps" | "outlets" | "staff" | "team" | "roles" | "activity";
 
 export default function DashboardPage() {
   return <AppShell roles={TENANT_ROLE_LIST}>{(user) => <Dashboard user={user} />}</AppShell>;
@@ -45,17 +51,31 @@ function Dashboard({ user }: { user: SessionUser }) {
   const tabs: { id: Tab; label: string; show: boolean }[] = [
     { id: "live", label: "Live tables", show: can("orders.take") },
     { id: "reports", label: "Reports", show: can("reports.view") },
+    { id: "monthly", label: "Monthly", show: can("reports.view") && feature("reports") },
+    { id: "feedback", label: "Feedback", show: can("feedback.manage") && feature("feedback") },
+    { id: "dayclose", label: "Day close", show: (user.role === "owner" || user.role === "manager") && feature("day_close") && (can("day.close") || can("reports.view")) },
     { id: "menu", label: "Menu", show: can("menu.view") },
     { id: "tables", label: feature("qr_ordering") ? "Tables & QR" : "Tables", show: can("tables.manage") },
     { id: "payments", label: "Payments", show: can("settings.manage") && feature("online_payments") },
+    { id: "printers", label: "Printers", show: can("printers.manage") && feature("desktop_app") },
     { id: "apps", label: "Apps", show: (user.role === "owner" || user.role === "manager") && (feature("desktop_app") || feature("waiter_app")) },
     { id: "outlets", label: "Outlets", show: can("outlets.view") },
     { id: "staff", label: "Staff", show: can("users.view") },
+    { id: "team", label: "Team", show: can("staff.manage") && feature("staff") },
     { id: "roles", label: "Roles & permissions", show: user.role === "owner" },
     { id: "activity", label: "Activity log", show: can("audit.view") },
   ];
   const visible = tabs.filter((t) => t.show);
   const [tab, setTab] = useState<Tab | undefined>(visible[0]?.id);
+  // Low ratings waiting for a manager: shown on the Feedback tab from anywhere in the dashboard, live.
+  const watchFeedback = can("feedback.manage") && feature("feedback");
+  const [openAlerts, setOpenAlerts] = useState(0);
+  const loadAlerts = useCallback(() => {
+    if (!watchFeedback) return;
+    api<{ open: number }>("/feedback/alerts/count").then((r) => setOpenAlerts(r.open)).catch(() => {});
+  }, [watchFeedback]);
+  useEffect(() => { loadAlerts(); }, [loadAlerts]);
+  useLive((e) => { if (e.kind === "feedback") loadAlerts(); });
 
   if (!visible.length) return <StationPlaceholder user={user} />;
 
@@ -75,17 +95,25 @@ function Dashboard({ user }: { user: SessionUser }) {
             className={`-mb-px shrink-0 whitespace-nowrap border-b-2 px-4 py-2 text-sm font-medium ${tab === t.id ? "border-brand-600 text-brand-700" : "border-transparent text-stone-500 hover:text-stone-800"}`}
           >
             {t.label}
+            {t.id === "feedback" && openAlerts > 0 && (
+              <span className="ml-1.5 rounded-full bg-red-600 px-1.5 py-0.5 text-[11px] font-semibold text-white" aria-label={`${openAlerts} low ratings to follow up`}>{openAlerts}</span>
+            )}
           </button>
         ))}
       </nav>
       {tab === "live" && <LiveTab />}
       {tab === "reports" && <ReportsTab />}
+      {tab === "monthly" && <MonthlyTab user={user} />}
+      {tab === "feedback" && <FeedbackTab onAlertsChange={loadAlerts} />}
+      {tab === "dayclose" && <DayCloseTab user={user} />}
       {tab === "menu" && <MenuTab canManage={can("menu.manage")} />}
       {tab === "tables" && <TablesTab canManageOutlet={can("outlets.manage")} qrEnabled={feature("qr_ordering")} />}
+      {tab === "printers" && <PrintersTab />}
       {tab === "apps" && <AppsTab user={user} />}
       {tab === "payments" && <PaymentsTab />}
       {tab === "outlets" && <OutletsTab canManage={can("outlets.manage")} kitchenAllowed={feature("kitchen_display")} />}
       {tab === "staff" && <StaffTab user={user} />}
+      {tab === "team" && <TeamTab user={user} />}
       {tab === "roles" && <RolesTab />}
       {tab === "activity" && <ActivityTab />}
     </div>
@@ -259,10 +287,10 @@ function OutletPin({ kind, outlet, onSaved }: { kind: "counter" | "kitchen"; out
             type="password"
             inputMode="numeric"
             autoComplete="new-password"
-            pattern="\d{4,6}"
-            maxLength={6}
+            pattern="\d{4}"
+            maxLength={4}
             required
-            placeholder="4–6 digits"
+            placeholder="4 digits"
             value={pin}
             onChange={(e) => setPin(e.target.value.replace(/\D/g, ""))}
             aria-label={`${kind === "counter" ? "Counter" : "Kitchen"} PIN for ${outlet.name}`}
@@ -379,14 +407,14 @@ function StaffForm({ roles, outlets, onDone }: { roles: readonly TenantRole[]; o
         </div>
         <div className="grid gap-4 md:grid-cols-3">
           {isStaff ? (
-            <Field label="PIN" hint="4–6 digits, unique in your restaurant">
-              <Input name="pin" inputMode="numeric" pattern="\d{4,6}" maxLength={6} required />
+            <Field label="PIN" hint="4 digits, unique in your restaurant">
+              <Input name="pin" inputMode="numeric" pattern="\d{4}" maxLength={4} required />
             </Field>
           ) : (
             <>
               <Field label="Email"><Input name="email" type="email" required /></Field>
               <Field label="Temporary password" hint="At least 8 characters"><Input name="password" type="password" minLength={8} required /></Field>
-              <Field label="PIN (optional)" hint="For signing in at the POS"><Input name="pin" inputMode="numeric" pattern="\d{4,6}" maxLength={6} /></Field>
+              <Field label="PIN (optional)" hint="For signing in at the POS"><Input name="pin" inputMode="numeric" pattern="\d{4}" maxLength={4} /></Field>
             </>
           )}
         </div>

@@ -16,7 +16,7 @@ body {
 /* Print only the bill/receipt or the QR sheet. */
 @media print {
   body * { visibility: hidden; }
-  #receipt, #receipt *, #qr-sheet, #qr-sheet * { visibility: visible; }
-  #receipt, #qr-sheet { position: absolute; left: 0; top: 0; width: 100%; }
+  #receipt, #receipt *, #qr-sheet, #qr-sheet *, #day-report, #day-report * { visibility: visible; }
+  #receipt, #qr-sheet, #day-report { position: absolute; left: 0; top: 0; width: 100%; }
   @page { margin: 6mm; }
 }

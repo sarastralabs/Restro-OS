@@ -1,18 +1,21 @@
 // Order engine shared by POS, waiter and guest QR flows: pricing, GST, KOTs, numbering.
-import { priceForChannel, type OrderLineInput, type OrderType } from "@ros/shared";
+import { computeTotals, priceForChannel, type OrderLineInput, type OrderType } from "@ros/shared";
 import type { Tx } from "../db.ts";
+import { ensureOpenDay } from "./dayclose.ts";
 import { badRequest, conflict, notFound } from "./http.ts";
+import { queueKot } from "./printing.ts";
 
 export const round2 = (n: number) => Math.round((n + Number.EPSILON) * 100) / 100;
 
-/** Next running number for today (in the outlet's timezone) — order #, KOT #, invoice #. */
+/** Next running number for the outlet's open business day — order #, KOT #, invoice #. */
 export async function nextCounter(tx: Tx, outletId: string, kind: "order" | "kot" | "invoice") {
+  const open = await ensureOpenDay(tx, outletId);
   const { rows } = await tx.query<{ value: number; day: string }>(
     `insert into outlet_counters (tenant_id, outlet_id, day, kind, value)
-     select o.tenant_id, o.id, (now() at time zone o.timezone)::date, $2, 1 from outlets o where o.id = $1
+     select o.tenant_id, o.id, $3::date, $2, 1 from outlets o where o.id = $1
      on conflict (outlet_id, day, kind) do update set value = outlet_counters.value + 1
      returning value, day::text`,
-    [outletId, kind],
+    [outletId, kind, open.day],
   );
   if (!rows[0]) throw notFound("Outlet not found");
   return rows[0];
@@ -164,7 +167,7 @@ export async function insertLines(
   }
 }
 
-/** Puts every unsent line (status new, no KOT yet) on one KOT per kitchen station. */
+/** Puts every unsent line (status new, no KOT yet) on one KOT per kitchen station, and prints each on its station's printers. */
 export async function sendToKitchen(tx: Tx, order: { id: string; tenant_id: string; outlet_id: string }, userId: string | null) {
   const { rows } = await tx.query<{ station: string }>(
     "select distinct station from order_items where order_id = $1 and status = 'new' and kot_id is null order by station",
@@ -179,6 +182,7 @@ export async function sendToKitchen(tx: Tx, order: { id: string; tenant_id: stri
     )).rows[0];
     await tx.query("update order_items set kot_id = $1 where order_id = $2 and station = $3 and status = 'new' and kot_id is null",
       [kot.id, order.id, station]);
+    await queueKot(tx, kot.id, userId);
     kots.push(kot);
   }
   return kots;
@@ -195,23 +199,11 @@ export async function recalcOrder(tx: Tx, orderId: string) {
     "select qty, unit_price, tax_rate, addons from order_items where order_id = $1 and status not in ('void', 'pending')",
     [orderId],
   )).rows;
-  const pct = Number(order.discount_pct) / 100;
-  let subtotal = 0;
-  let tax = 0;
-  for (const l of lines) {
-    const addonTotal = (l.addons as { price: number }[]).reduce((s, a) => s + Number(a.price), 0);
-    const gross = l.qty * (Number(l.unit_price) + addonTotal);
-    subtotal += gross;
-    tax += round2(gross * (1 - pct) * Number(l.tax_rate) / 100);
-  }
-  subtotal = round2(subtotal);
-  const discount = round2(subtotal * pct);
-  const serviceCharge = order.type === "dine_in" ? round2((subtotal - discount) * Number(order.service_charge_pct) / 100) : 0;
-  const raw = round2(subtotal - discount + serviceCharge + tax);
-  const total = Math.round(raw);
+  const t = computeTotals(lines.map((l) => ({ qty: l.qty, unitPrice: l.unit_price, taxRate: l.tax_rate, addons: l.addons })),
+    Number(order.discount_pct), order.type, Number(order.service_charge_pct));
   await tx.query(
     `update orders set subtotal = $2, discount = $3, service_charge = $4, tax_total = $5, round_off = $6, total = $7 where id = $1`,
-    [orderId, subtotal, discount, serviceCharge, round2(tax), round2(total - raw), total],
+    [orderId, t.subtotal, t.discount, t.serviceCharge, t.tax, t.roundOff, t.total],
   );
 }
 
@@ -245,7 +237,8 @@ export async function getOrderDetail(tx: Tx, orderId: string) {
     `select o.*, t.name as table_name, w.name as waiter_name, ot.name as outlet_name, ot.code as outlet_code,
             ot.gstin as outlet_gstin, ot.address as outlet_address, tn.name as tenant_name,
             exists (select 1 from service_requests r where r.table_id = o.table_id and r.type = 'bill' and r.status = 'open') as bill_requested,
-            (ot.kitchen_screen and coalesce((select (e.features->>'kitchen_display')::boolean from tenant_entitlements(o.tenant_id) e), false)) as kitchen_screen
+            (ot.kitchen_screen and coalesce((select (e.features->>'kitchen_display')::boolean from tenant_entitlements(o.tenant_id) e), false)) as kitchen_screen,
+            (ot.feedback_enabled and coalesce((select (e.features->>'feedback')::boolean from tenant_entitlements(o.tenant_id) e), false)) as feedback_on
        from orders o
        join outlets ot on ot.id = o.outlet_id
        join tenants tn on tn.id = o.tenant_id

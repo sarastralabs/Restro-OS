@@ -28,8 +28,14 @@ export function PinScreen({ onSignedIn }: { onSignedIn: (token: string, staff: S
   function press(k: string) {
     if (Platform.OS !== "web") Haptics.selectionAsync().catch(() => {});
     setError(null);
-    setPin((p) => (k === "clear" ? "" : k === "back" ? p.slice(0, -1) : (p + k).slice(0, 6)));
+    setPin((p) => (k === "clear" ? "" : k === "back" ? p.slice(0, -1) : (p + k).slice(0, 4)));
   }
+
+  // The 4th digit signs in once the Waiter ID is filled in (a wrong PIN clears the pad).
+  useEffect(() => {
+    if (pin.length === 4 && waiterId.trim() && !busy) signIn();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [pin]);
 
   async function signIn() {
     setBusy(true);
@@ -72,8 +78,9 @@ export function PinScreen({ onSignedIn }: { onSignedIn: (token: string, staff: S
 
         <Text style={[st.label, { marginTop: 18 }]}>PIN</Text>
         <View style={st.dots} accessibilityLabel={`${pin.length} digits entered`}>
-          {Array.from({ length: 6 }, (_, i) => (
-            <View key={i} style={[st.dot, { backgroundColor: i < pin.length ? colors.ink : i < 4 ? "#d6d3d1" : "#e7e5e4" }]} />
+          {/* PINs are 4 digits. */}
+          {Array.from({ length: 4 }, (_, i) => (
+            <View key={i} style={[st.dot, { backgroundColor: i < pin.length ? colors.ink : "#d6d3d1" }]} />
           ))}
         </View>
         <ErrorText message={error} />

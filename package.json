@@ -7,6 +7,7 @@
     "db:down": "docker compose down",
     "db:migrate": "pnpm --filter @ros/api db:migrate",
     "db:seed": "pnpm --filter @ros/api db:seed",
+    "db:seed:history": "pnpm --filter @ros/api db:seed:history",
     "dev": "pnpm --parallel --filter @ros/api --filter @ros/web dev",
     "dev:api": "pnpm --filter @ros/api dev",
     "dev:web": "pnpm --filter @ros/web dev",

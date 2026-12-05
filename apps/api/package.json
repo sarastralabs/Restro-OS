@@ -8,6 +8,7 @@
     "start": "tsx --env-file=.env src/server.ts",
     "db:migrate": "tsx --env-file=.env scripts/migrate.ts",
     "db:seed": "tsx --env-file=.env scripts/seed.ts",
+    "db:seed:history": "tsx --env-file=.env scripts/seed-history.ts",
     "test": "tsx --env-file=.env --test --test-concurrency=1 test/*.test.ts",
     "typecheck": "tsc --noEmit"
   },
@@ -19,6 +20,8 @@
     "express-rate-limit": "^7.5.0",
     "helmet": "^8.1.0",
     "jsonwebtoken": "^9.0.2",
+    "nodemailer": "^10.6.3",
+    "pdfkit": "^0.21.0",
     "pg": "^8.16.0",
     "socket.io": "^4.8.4",
     "zod": "^3.25.0"
@@ -28,6 +31,8 @@
     "@types/express": "^5.0.1",
     "@types/jsonwebtoken": "^9.0.9",
     "@types/node": "^22.15.0",
+    "@types/nodemailer": "^8.0.2",
+    "@types/pdfkit": "^0.17.7",
     "@types/pg": "^8.15.0",
     "tsx": "^4.19.4",
     "typescript": "^5.6.3"

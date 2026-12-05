@@ -18,7 +18,17 @@ export function DesktopNav() {
   useEffect(() => {
     const nav = navApi();
     if (!nav) return;
-    const update = () => setCan({ back: nav.canGoBack, forward: nav.canGoForward });
+    // Next's router changes history inside a React insertion effect, and Chromium fires currententrychange right
+    // there; React forbids state updates at that point, so read the new state just after the current work.
+    let pending = false;
+    const update = () => {
+      if (pending) return;
+      pending = true;
+      queueMicrotask(() => {
+        pending = false;
+        setCan((c) => (c.back === nav.canGoBack && c.forward === nav.canGoForward ? c : { back: nav.canGoBack, forward: nav.canGoForward }));
+      });
+    };
     update();
     nav.addEventListener("currententrychange", update);
     return () => nav.removeEventListener("currententrychange", update);
